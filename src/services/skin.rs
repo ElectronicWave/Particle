@@ -305,7 +305,8 @@ async fn backup_online_skin(
     };
 
     let bytes = fetch_texture(client, &skin.url).await?;
-    store.import(name, bytes, skin.model).await?;
+    let asset = store.import(name, bytes, skin.model).await?;
+    store.select(account_id, asset.id, skin.model).await?;
     Ok(())
 }
 

@@ -58,6 +58,7 @@ enum AccountRoute {
     EditYggdrasil {
         account_id: AccountId,
         base_url: String,
+        server_name: Option<String>,
     },
     MicrosoftAuth,
 }
@@ -82,7 +83,12 @@ impl Router<Services, AccountRoute> for AccountRouter {
             AccountRoute::EditYggdrasil {
                 account_id,
                 base_url,
-            } => Box::new(YggdrasilPage::edit(*account_id, base_url.clone())),
+                server_name,
+            } => Box::new(YggdrasilPage::edit(
+                *account_id,
+                base_url.clone(),
+                server_name.clone(),
+            )),
             AccountRoute::MicrosoftAuth => Box::new(MicrosoftAuthPage),
         }
     }

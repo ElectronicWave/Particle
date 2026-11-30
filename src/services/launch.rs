@@ -7,9 +7,13 @@ use std::{
 
 use anyhow::Error;
 use elemental::{
-    core::auth::{credential::CredentialKind, texture::SkinModel},
+    addon::AUTHLIB_INJECTOR_ADDON_ID,
+    core::auth::{
+        accounts::yggdrasil::YGGDRASIL_AUTHORIZER_ID, credential::CredentialKind,
+        texture::SkinModel,
+    },
     launcher::{
-        AccountStore, CapeStore, LaunchOptions, SkinStore,
+        AccountStore, AddonSpec, CapeStore, LaunchOptions, SkinStore,
         offline_server::{OfflineProfile, OfflineServer},
     },
 };
@@ -88,6 +92,7 @@ impl LaunchService {
                 account
             };
             let mut credential = account.credential();
+
             let offline_server = if credential.kind == CredentialKind::Legacy {
                 let selected = skins.selected(account.account_id()).await?;
                 let selected_cape = capes.selected(account.account_id()).await?;
@@ -113,10 +118,28 @@ impl LaunchService {
             let Some(instance) = launcher.inspect_instance(instance_name.clone()).await? else {
                 return Ok(LaunchOutcome::InstanceNotFound(instance_name));
             };
+
             let prepared = launcher.load_instance(instance).await?;
-            let command = launcher
-                .build_launch_command(&prepared, &credential, &runtime, &LaunchOptions::default())
-                .await?;
+
+            let command = match account.authorizer_id() {
+                YGGDRASIL_AUTHORIZER_ID => {
+                    launcher
+                        .scope()
+                        .addon(AddonSpec::new(AUTHLIB_INJECTOR_ADDON_ID))
+                        .build_launch_command(&prepared, &credential, &LaunchOptions::default())
+                        .await
+                }
+                _ => {
+                    launcher
+                        .build_launch_command(
+                            &prepared,
+                            &credential,
+                            &runtime,
+                            &LaunchOptions::default(),
+                        )
+                        .await
+                }
+            }?;
             let executable = command.program();
             let session = LaunchSession::create(&config.storage_root, &instance_name, &command)?;
             let child = session.spawn(&command)?;

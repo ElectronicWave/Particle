@@ -189,7 +189,7 @@ impl AccountsListPage {
             ListAction::Edit => return self.edit_account(ctx, modals),
             ListAction::Remove => self.confirm_remove_account(ctx, modals),
             ListAction::Refresh => {
-                ctx.accounts().load();
+                ctx.accounts().refresh();
             }
             ListAction::Skins => {
                 return self.open_texture(
@@ -287,6 +287,7 @@ impl AccountsListPage {
             return PageEvent::Navigate(NavAction::Push(AccountRoute::EditYggdrasil {
                 account_id: account.id,
                 base_url: account.auth_server.unwrap_or_default(),
+                server_name: account.server_name,
             }));
         }
 

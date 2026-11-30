@@ -56,6 +56,7 @@ impl YggdrasilField {
 
 pub(super) struct YggdrasilPage {
     account_id: Option<AccountId>,
+    server_name: Option<String>,
     base_url: TextEdit,
     username: TextEdit,
     password: TextEdit,
@@ -67,14 +68,18 @@ pub(super) struct YggdrasilPage {
 
 impl YggdrasilPage {
     pub(super) fn add() -> Self {
-        Self::new(None, String::new())
+        Self::new(None, String::new(), None)
     }
 
-    pub(super) fn edit(account_id: AccountId, base_url: String) -> Self {
-        Self::new(Some(account_id), base_url)
+    pub(super) fn edit(
+        account_id: AccountId,
+        base_url: String,
+        server_name: Option<String>,
+    ) -> Self {
+        Self::new(Some(account_id), base_url, server_name)
     }
 
-    fn new(account_id: Option<AccountId>, base_url: String) -> Self {
+    fn new(account_id: Option<AccountId>, base_url: String, server_name: Option<String>) -> Self {
         let focused = if base_url.is_empty() {
             YggdrasilField::BaseUrl
         } else {
@@ -82,6 +87,7 @@ impl YggdrasilPage {
         };
         Self {
             account_id,
+            server_name,
             base_url: TextEdit::new(base_url),
             username: TextEdit::new(String::new()),
             password: TextEdit::new(String::new()),
@@ -116,9 +122,13 @@ impl YggdrasilPage {
         }
 
         let dim = Style::new().fg(theme.text_dim);
+        let title = match &self.server_name {
+            Some(server_name) => format!("{} — {server_name}", t!("accounts.yggdrasil_title")),
+            None => t!("accounts.yggdrasil_title").into_owned(),
+        };
         let mut lines = vec![
             Line::styled(
-                t!("accounts.yggdrasil_title"),
+                title,
                 Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
             ),
             Line::raw(""),

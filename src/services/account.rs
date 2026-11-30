@@ -11,7 +11,7 @@ use elemental::{
         },
         credential::CredentialKind,
     },
-    launcher::AccountStore,
+    launcher::{AccountStore, YggdrasilSiteId, YggdrasilSiteMetadata},
 };
 use ratail::{Redraw, Task};
 
@@ -27,11 +27,12 @@ pub struct AccountSummary {
     pub authorizer: String,
     pub local: bool,
     pub auth_server: Option<String>,
+    pub server_name: Option<String>,
 }
 
 impl AccountSummary {
     pub fn authorizer_label(&self) -> String {
-        authorizer_label(&self.authorizer, self.local)
+        authorizer_label(&self.authorizer, self.local, self.server_name.as_deref())
     }
 }
 
@@ -88,8 +89,16 @@ impl AccountService {
 
     pub fn load(&self) -> bool {
         let store = self.store.clone();
-        self.state
-            .spawn_once(move || async move { load_account_state(&store).await })
+        self.state.spawn_once(move || async move {
+            load_account_state(&store, SiteMetadataPolicy::Cached).await
+        })
+    }
+
+    pub fn refresh(&self) -> bool {
+        let store = self.store.clone();
+        self.state.spawn_once(move || async move {
+            load_account_state(&store, SiteMetadataPolicy::Refresh).await
+        })
     }
 
     pub fn authorization(&self) -> AuthorizationState {
@@ -237,7 +246,7 @@ impl AccountService {
         let store = self.store.clone();
         self.state.spawn_once(move || async move {
             store.select(account_id).await?;
-            load_account_state(&store).await
+            load_account_state(&store, SiteMetadataPolicy::Cached).await
         })
     }
 
@@ -245,7 +254,7 @@ impl AccountService {
         let store = self.store.clone();
         self.state.spawn_once(move || async move {
             store.remove(account_id).await?;
-            load_account_state(&store).await
+            load_account_state(&store, SiteMetadataPolicy::Cached).await
         })
     }
 }
@@ -271,9 +280,9 @@ async fn finish_sign_in(
     }
     store.select(new_id).await?;
     if backup {
-        backup_online_textures(skins, capes, account);
+        backup_online_textures(store, skins, capes, account).await;
     }
-    load_account_state(store).await
+    load_account_state(store, SiteMetadataPolicy::Cached).await
 }
 
 fn yggdrasil_authorizer(
@@ -289,18 +298,40 @@ fn yggdrasil_authorizer(
     Some(YggdrasilAuthorizer::new(base_url, username, password))
 }
 
-async fn load_account_state(store: &AccountStore) -> Result<AccountState, Error> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SiteMetadataPolicy {
+    Cached,
+    Refresh,
+}
+
+async fn load_account_state(
+    store: &AccountStore,
+    policy: SiteMetadataPolicy,
+) -> Result<AccountState, Error> {
     let index = store.index().await;
     let mut accounts = Vec::new();
     for account in store.list().await? {
         let credential = account.credential();
+        let local = account.authorizer_id() == YGGDRASIL_AUTHORIZER_ID
+            && credential.kind == CredentialKind::Legacy;
+        let server_name = if account.authorizer_id() == YGGDRASIL_AUTHORIZER_ID && !local {
+            resolve_yggdrasil_server_name(
+                store,
+                account.account_id(),
+                credential.auth_server.as_deref(),
+                policy,
+            )
+            .await
+        } else {
+            None
+        };
         accounts.push(AccountSummary {
             id: account.account_id(),
             name: account.display_name().to_owned(),
-            local: account.authorizer_id() == YGGDRASIL_AUTHORIZER_ID
-                && credential.kind == CredentialKind::Legacy,
+            local,
             authorizer: account.authorizer_id().to_owned(),
             auth_server: credential.auth_server,
+            server_name,
         });
     }
     accounts.sort_by(|left, right| left.name.cmp(&right.name));
@@ -311,23 +342,68 @@ async fn load_account_state(store: &AccountStore) -> Result<AccountState, Error>
     })
 }
 
-fn backup_online_textures(skins: &SkinService, capes: &CapeService, account: &dyn Account) {
-    let name = format!(
-        "{}-{}",
-        account.display_name(),
-        authorizer_slug(account.authorizer_id())
-    );
+async fn backup_online_textures(
+    store: &AccountStore,
+    skins: &SkinService,
+    capes: &CapeService,
+    account: &dyn Account,
+) {
+    let credential = account.credential();
+    let source = if account.authorizer_id() == YGGDRASIL_AUTHORIZER_ID
+        && credential.kind != CredentialKind::Legacy
+    {
+        resolve_yggdrasil_server_name(
+            store,
+            account.account_id(),
+            credential.auth_server.as_deref(),
+            SiteMetadataPolicy::Cached,
+        )
+        .await
+        .unwrap_or_else(|| authorizer_slug(account.authorizer_id()).to_owned())
+    } else {
+        authorizer_slug(account.authorizer_id()).to_owned()
+    };
+    let name = format!("{}-{}", account.display_name(), source);
     skins.backup_online(account.account_id(), name.clone());
     if account.authorizer_id() == YGGDRASIL_AUTHORIZER_ID {
         capes.backup_online(account.account_id(), name);
     }
 }
 
-fn authorizer_label(authorizer: &str, local: bool) -> String {
+async fn resolve_yggdrasil_server_name(
+    store: &AccountStore,
+    account_id: AccountId,
+    auth_server: Option<&str>,
+    policy: SiteMetadataPolicy,
+) -> Option<String> {
+    let metadata = match policy {
+        SiteMetadataPolicy::Refresh => match auth_server.and_then(YggdrasilSiteId::new) {
+            Some(site) => store.refresh_site_metadata(&site).await.ok().flatten(),
+            None => store.account_site_metadata(account_id).await.ok().flatten(),
+        },
+        SiteMetadataPolicy::Cached => store.account_site_metadata(account_id).await.ok().flatten(),
+    };
+    metadata.as_ref().and_then(server_name_from_metadata)
+}
+
+fn server_name_from_metadata(metadata: &YggdrasilSiteMetadata) -> Option<String> {
+    metadata
+        .meta
+        .meta
+        .server_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn authorizer_label(authorizer: &str, local: bool, server_name: Option<&str>) -> String {
     match (authorizer_slug(authorizer), local) {
         ("microsoft", _) => t!("accounts.microsoft").into_owned(),
         ("yggdrasil", true) => t!("accounts.local_yggdrasil").into_owned(),
-        ("yggdrasil", false) => t!("accounts.yggdrasil").into_owned(),
+        ("yggdrasil", false) => server_name
+            .map(str::to_owned)
+            .unwrap_or_else(|| t!("accounts.yggdrasil").into_owned()),
         ("offline", _) => t!("accounts.offline").into_owned(),
         (other, _) => other.to_owned(),
     }
