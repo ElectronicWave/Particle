@@ -6,11 +6,11 @@ use std::{
 use anyhow::Error;
 use elemental::{
     core::auth::{
-        accounts::{Account, AccountId},
+        accounts::AccountId,
         credential::CredentialKind,
         texture::{SkinModel, TextureType},
     },
-    launcher::{AccountSkinExt, AccountStore, SelectedSkin, SkinEntry, SkinId, SkinStore},
+    launcher::{AccountStore, SelectedSkin, SkinEntry, SkinId, SkinStore},
 };
 use ratail::{Redraw, Snapshot, Task, TaskCache};
 
@@ -122,15 +122,15 @@ impl SkinService {
         let accounts = self.accounts.clone();
         self.state.spawn_once(move || async move {
             let account = accounts.account(account_id).await?;
-            let credential = account.credential().await?;
+            let credential = account.credential();
             if credential.kind == CredentialKind::Legacy {
                 store.select(account_id, skin_id, model).await?;
             } else {
-                let uploadable = account.textures().await?.uploadable;
+                let uploadable = accounts.textures(account_id).await?.uploadable;
                 if !uploadable.contains(&TextureType::Skin) {
                     anyhow::bail!("account does not allow skin uploads");
                 }
-                AccountSkinExt::skin(account.as_ref(), store.skin(skin_id, model)).await?;
+                store.upload(&accounts, account_id, skin_id, model).await?;
             }
             load_skin_state(&store, account_id).await
         })
@@ -237,9 +237,9 @@ async fn load_preview(
     account_id: AccountId,
 ) -> Result<AccountPreview, Error> {
     let account = accounts.account(account_id).await?;
-    let credential = account.credential().await?;
+    let credential = account.credential();
     if credential.kind != CredentialKind::Legacy {
-        match profile_preview(client, account.as_ref()).await {
+        match profile_preview(client, accounts, account_id).await {
             Ok(preview) => return Ok(preview),
             Err(error) => {
                 if let Some(local) = local_preview(store, account_id).await? {
@@ -262,9 +262,10 @@ async fn load_preview(
 
 async fn profile_preview(
     client: &reqwest::Client,
-    account: &dyn Account,
+    accounts: &AccountStore,
+    account_id: AccountId,
 ) -> Result<AccountPreview, Error> {
-    let textures = account.textures().await?;
+    let textures = accounts.textures(account_id).await?;
     let uploadable = Some(textures.uploadable);
     let Some(skin) = textures.skin else {
         return Ok(AccountPreview {
@@ -294,12 +295,12 @@ async fn backup_online_skin(
     name: String,
 ) -> Result<(), Error> {
     let account = accounts.account(account_id).await?;
-    let credential = account.credential().await?;
+    let credential = account.credential();
     if credential.kind == CredentialKind::Legacy {
         return Ok(());
     }
 
-    let Some(skin) = account.textures().await?.skin else {
+    let Some(skin) = accounts.textures(account_id).await?.skin else {
         return Ok(());
     };
 

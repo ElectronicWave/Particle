@@ -6,7 +6,7 @@ use std::{
 use anyhow::Error;
 use elemental::{
     core::auth::{
-        accounts::{Account, AccountId},
+        accounts::AccountId,
         authorizers::microsoft::MICROSOFT_AUTHORIZER_ID,
         credential::CredentialKind,
         texture::TextureType,
@@ -125,12 +125,12 @@ impl CapeService {
         let accounts = self.accounts.clone();
         self.state.spawn_once(move || async move {
             let account = accounts.account(account_id).await?;
-            let credential = account.credential().await?;
+            let credential = account.credential();
             match cape_kind(account.authorizer_id(), credential.kind) {
                 CapeAccountKind::Microsoft => {}
                 CapeAccountKind::Local => store.select(account_id, cape_id).await?,
                 CapeAccountKind::Online => {
-                    upload_online_cape(&store, account.as_ref(), account_id, cape_id).await?;
+                    upload_online_cape(&store, &accounts, account_id, cape_id).await?;
                 }
             }
             load_cape_state(&store, &accounts, account_id).await
@@ -142,9 +142,9 @@ impl CapeService {
         let accounts = self.accounts.clone();
         self.state.spawn_once(move || async move {
             let account = accounts.account(account_id).await?;
-            let credential = account.credential().await?;
+            let credential = account.credential();
             if cape_kind(account.authorizer_id(), credential.kind) == CapeAccountKind::Microsoft {
-                account.select_cape(cape_id).await?;
+                accounts.select_cape(account_id, cape_id).await?;
             }
             load_cape_state(&store, &accounts, account_id).await
         })
@@ -206,11 +206,11 @@ impl CapeService {
 
 async fn upload_online_cape(
     store: &CapeStore,
-    account: &dyn Account,
+    accounts: &AccountStore,
     account_id: AccountId,
     cape_id: CapeId,
 ) -> Result<(), Error> {
-    let uploadable = account.textures().await?.uploadable;
+    let uploadable = accounts.textures(account_id).await?.uploadable;
     if !uploadable.contains(&TextureType::Cape) {
         anyhow::bail!("account does not allow cape uploads");
     }
@@ -223,7 +223,7 @@ async fn upload_online_cape(
         anyhow::bail!("cape {cape_id} is no longer in the local library");
     };
     let bytes = tokio::fs::read(&entry.path).await?;
-    account.upload_cape(bytes).await?;
+    accounts.upload_cape(account_id, bytes).await?;
     store.select(account_id, cape_id).await?;
     Ok(())
 }
@@ -239,12 +239,12 @@ async fn backup_online_cape(
     if account.authorizer_id() == MICROSOFT_AUTHORIZER_ID {
         return Ok(());
     }
-    let credential = account.credential().await?;
+    let credential = account.credential();
     if credential.kind == CredentialKind::Legacy {
         return Ok(());
     }
 
-    let Some(cape) = account.textures().await?.active_cape().cloned() else {
+    let Some(cape) = accounts.textures(account_id).await?.active_cape().cloned() else {
         return Ok(());
     };
 
@@ -265,11 +265,11 @@ async fn load_cape_state(
     account_id: AccountId,
 ) -> Result<CapeState, Error> {
     let account = accounts.account(account_id).await?;
-    let credential = account.credential().await?;
+    let credential = account.credential();
     let kind = cape_kind(account.authorizer_id(), credential.kind);
     let online = match kind {
-        CapeAccountKind::Microsoft => account
-            .textures()
+        CapeAccountKind::Microsoft => accounts
+            .textures(account_id)
             .await?
             .capes
             .into_iter()

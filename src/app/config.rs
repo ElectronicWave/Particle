@@ -8,7 +8,7 @@ use crate::t;
 use anyhow::{Context, Result, bail};
 use elemental::{
     core::runtime::{
-        RuntimeValidationMode, provider::default_providers, providers::custom::CustomProvider,
+        RuntimeValidationMode, default_providers, providers::custom::CustomProvider,
     },
     launcher::{Launcher, RuntimeOptions},
 };

@@ -637,9 +637,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
+name = "elemental-addon"
+version = "0.3.0"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
+dependencies = [
+ "async-trait",
+ "elemental-core",
+ "elemental-driver",
+ "elemental-infra",
+ "elemental-schema",
+ "elemental-shared",
+ "hex",
+ "nidhogg",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "elemental-core"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -664,7 +685,7 @@ dependencies = [
 [[package]]
 name = "elemental-driver"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
  "async-trait",
  "elemental-core",
@@ -683,25 +704,27 @@ dependencies = [
 [[package]]
 name = "elemental-infra"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
  "async-trait",
+ "elemental-core",
  "futures",
  "hex",
  "reqwest",
- "scc",
  "sha1",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "uuid",
  "zip",
 ]
 
 [[package]]
 name = "elemental-kit"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
+ "elemental-addon",
  "elemental-core",
  "elemental-driver",
  "elemental-infra",
@@ -713,26 +736,27 @@ dependencies = [
 [[package]]
 name = "elemental-launcher"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
+ "elemental-addon",
  "elemental-core",
  "elemental-driver",
  "elemental-infra",
  "elemental-shared",
  "erased-serde",
  "hex",
- "nidhogg",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "elemental-schema"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
  "jiff",
  "serde",
@@ -742,7 +766,7 @@ dependencies = [
 [[package]]
 name = "elemental-shared"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#57f24d09019875c48a8704b1f9a414387a907270"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#622b38c0cdd62711367a65b82eb73c16a18bcc3d"
 dependencies = [
  "dirs",
  "serde",
@@ -867,9 +891,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1776,9 +1800,9 @@ dependencies = [
 
 [[package]]
 name = "nidhogg"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bbfe2f9620c141419a1e47671e40efdf64e32525f0620ad4a922dcd83ce1ac0"
+checksum = "63f3e862c6a7dfcc094a264d069e9c9dcb02d46ade2f7c3a8e21836d66f062de"
 dependencies = [
  "base64 0.23.1",
  "md-5",
@@ -2743,29 +2767,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "saa"
-version = "5.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd8d438861332c3b1ac396c77bd9cac620ea1ff347efb63c05a83d8f0a593899"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
-]
-
-[[package]]
-name = "scc"
-version = "3.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16c154cf1d115a1e901d7f4e3f279eb6eb455f0d670c1cf3c1aa74d50ad37fa9"
-dependencies = [
- "saa",
- "sdd",
- "serde",
 ]
 
 [[package]]
@@ -2782,15 +2789,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "sdd"
-version = "4.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5f0e40a01b94e35d1dacbcfbe5bfd3d31e37d9590b2e6d86a82b0e87bd4f551"
-dependencies = [
- "saa",
-]
 
 [[package]]
 name = "security-framework"
@@ -3559,9 +3557,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

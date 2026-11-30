@@ -168,12 +168,7 @@ impl AccountService {
         !username.is_empty()
             && self.spawn_sign_in(
                 None,
-                SignInKind::Yggdrasil(YggdrasilAuthorizer {
-                    base_url: None,
-                    username,
-                    password: String::new(),
-                    client_token: None,
-                }),
+                SignInKind::Yggdrasil(YggdrasilAuthorizer::offline(username)),
                 false,
             )
     }
@@ -193,12 +188,7 @@ impl AccountService {
         !username.is_empty()
             && self.spawn_sign_in(
                 Some(account_id),
-                SignInKind::Yggdrasil(YggdrasilAuthorizer {
-                    base_url: None,
-                    username,
-                    password: String::new(),
-                    client_token: None,
-                }),
+                SignInKind::Yggdrasil(YggdrasilAuthorizer::offline(username)),
                 false,
             )
     }
@@ -296,19 +286,14 @@ fn yggdrasil_authorizer(
     if base_url.is_empty() || username.is_empty() || password.is_empty() {
         return None;
     }
-    Some(YggdrasilAuthorizer {
-        base_url: Some(base_url),
-        username,
-        password,
-        client_token: None,
-    })
+    Some(YggdrasilAuthorizer::new(base_url, username, password))
 }
 
 async fn load_account_state(store: &AccountStore) -> Result<AccountState, Error> {
     let index = store.index().await;
     let mut accounts = Vec::new();
     for account in store.list().await? {
-        let credential = account.credential().await?;
+        let credential = account.credential();
         accounts.push(AccountSummary {
             id: account.account_id(),
             name: account.display_name().to_owned(),

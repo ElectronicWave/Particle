@@ -82,7 +82,12 @@ impl LaunchService {
             let Some(account) = store.selected().await? else {
                 return Ok(LaunchOutcome::NoAccount);
             };
-            let mut credential = account.credential().await?;
+            let account = if account.needs_refresh() {
+                store.refresh(account.account_id()).await?
+            } else {
+                account
+            };
+            let mut credential = account.credential();
             let offline_server = if credential.kind == CredentialKind::Legacy {
                 let selected = skins.selected(account.account_id()).await?;
                 let selected_cape = capes.selected(account.account_id()).await?;

@@ -186,7 +186,10 @@ impl InstallService {
             });
 
             let result = launcher
-                .prepare_with_session(session, instance_name, spec, &runtime)
+                .scope()
+                .session(session)
+                .runtime_options(&runtime)
+                .prepare_instance(instance_name, spec)
                 .await;
             monitor.abort();
 

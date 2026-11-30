@@ -3,8 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use anyhow::{Error, anyhow};
 use elemental::{
     core::runtime::{
-        distribution::Distribution, provider::default_providers,
-        providers::custom::new_custom_provider,
+        default_providers, distribution::Distribution, providers::custom::new_custom_provider,
     },
     launcher::RuntimeOptions,
 };
