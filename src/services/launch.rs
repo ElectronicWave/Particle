@@ -8,10 +8,7 @@ use std::{
 use anyhow::Error;
 use elemental::{
     addon::AUTHLIB_INJECTOR_ADDON_ID,
-    core::auth::{
-        accounts::yggdrasil::YGGDRASIL_AUTHORIZER_ID, credential::CredentialKind,
-        texture::SkinModel,
-    },
+    core::auth::{credential::CredentialKind, texture::SkinModel},
     launcher::{
         AccountStore, AddonSpec, CapeStore, LaunchOptions, SkinStore,
         offline_server::{OfflineProfile, OfflineServer},
@@ -121,25 +118,13 @@ impl LaunchService {
 
             let prepared = launcher.load_instance(instance).await?;
 
-            let command = match account.authorizer_id() {
-                YGGDRASIL_AUTHORIZER_ID => {
-                    launcher
-                        .scope()
-                        .addon(AddonSpec::new(AUTHLIB_INJECTOR_ADDON_ID))
-                        .build_launch_command(&prepared, &credential, &LaunchOptions::default())
-                        .await
-                }
-                _ => {
-                    launcher
-                        .build_launch_command(
-                            &prepared,
-                            &credential,
-                            &runtime,
-                            &LaunchOptions::default(),
-                        )
-                        .await
-                }
-            }?;
+            let mut scope = launcher.scope().runtime_options(&runtime);
+            if credential.auth_server.is_some() {
+                scope = scope.addon(AddonSpec::new(AUTHLIB_INJECTOR_ADDON_ID));
+            }
+            let command = scope
+                .build_launch_command(&prepared, &credential, &LaunchOptions::default())
+                .await?;
             let executable = command.program();
             let session = LaunchSession::create(&config.storage_root, &instance_name, &command)?;
             let child = session.spawn(&command)?;
