@@ -1,6 +1,6 @@
 use crate::t;
 use elemental::launcher::{InspectReport, Instance};
-use ratail::{InputEvent, KeyHint, ModalHost, PageEvent, SnapshotStatus, WithModal};
+use ratail::{InputEvent, KeyChord, KeyHint, ModalHost, MouseKind, PageEvent, SnapshotStatus, WithModal};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -17,16 +17,24 @@ use crate::services::{LaunchOutcome, Services};
 use crate::theme::Theme;
 use crate::widgets::{
     confirm::Confirmation,
+    dropdown::Dropdown,
     list::{ListAction, ListSelection},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstanceMenuAction {
+    Launch,
+    Remove,
+    Refresh,
+}
+
 fn instance_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("↑/↓", t!("common.browse")),
-        KeyHint::new("ENTER", t!("common.launch")),
-        KeyHint::new("D", t!("common.remove")),
-        KeyHint::new("R", t!("common.refresh")),
-        KeyHint::new("ESC", t!("common.return")),
+        KeyHint::label("↑/↓", t!("common.browse")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.launch")),
+        KeyHint::new(KeyChord::char('d'), t!("common.remove")),
+        KeyHint::new(KeyChord::char('r'), t!("common.refresh")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
     ]
 }
 
@@ -64,6 +72,23 @@ impl WithModal<Services> for InstancesContent {
         modals: &mut ModalHost<Services, Self>,
         input: InputEvent,
     ) -> PageEvent<Route> {
+        if let InputEvent::Mouse(mouse) = input
+            && mouse.kind == MouseKind::RightClick
+        {
+            let anchor = Rect::new(mouse.column, mouse.row, 1, 1);
+            if let Some(index) = self.list.row_at(mouse.column, mouse.row) {
+                self.list.select(Some(index));
+                self.open_context_menu(ctx, modals, anchor);
+            } else {
+                let options = vec![(t!("common.refresh").into_owned(), InstanceMenuAction::Refresh)];
+                modals.open(
+                    Dropdown::open(t!("nav.instances"), options, 0).with_anchor(anchor),
+                    |page, ctx, modals, action| page.run_menu_action(ctx, modals, action),
+                );
+            }
+            return PageEvent::Handled;
+        }
+
         match self.list.handle_input(&input) {
             ListAction::Changed => return PageEvent::Handled,
             ListAction::Activate(_) => {
@@ -181,6 +206,56 @@ impl InstancesContent {
             .instances
             .get(selected)
             .map(|instance| instance.instance_name.clone())
+    }
+
+    fn open_context_menu(
+        &self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self>,
+        anchor: Rect,
+    ) {
+        let title = self
+            .selected_instance(ctx)
+            .unwrap_or_else(|| t!("nav.instances").into_owned());
+        let options = vec![
+            (t!("common.launch").into_owned(), InstanceMenuAction::Launch),
+            (t!("common.remove").into_owned(), InstanceMenuAction::Remove),
+            (t!("common.refresh").into_owned(), InstanceMenuAction::Refresh),
+        ];
+        modals.open(
+            Dropdown::open(title, options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.run_menu_action(ctx, modals, action),
+        );
+    }
+
+    fn run_menu_action(
+        &self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self>,
+        action: InstanceMenuAction,
+    ) {
+        match action {
+            InstanceMenuAction::Launch => {
+                if let Some(instance) = self.selected_instance(ctx) {
+                    ctx.launch().launch_instance(instance);
+                }
+            }
+            InstanceMenuAction::Remove => {
+                if let Some(instance_name) = self.selected_instance(ctx) {
+                    let title = t!("instances.confirm_remove", instance = instance_name.clone())
+                        .into_owned();
+                    modals.open(
+                        Confirmation::open(title, instance_name),
+                        |_page, ctx, _modals, name| {
+                            ctx.instances().remove(name);
+                        },
+                    );
+                }
+            }
+            InstanceMenuAction::Refresh => {
+                ctx.instances().load();
+            }
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use std::{borrow::Cow, path::PathBuf};
 
-use ratail::{Context as _, InputEvent, KeyHint, Modal, ModalOutcome};
+use ratail::{Context as _, HitMap, InputEvent, KeyHint, Modal, ModalOutcome, MouseKind};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -16,19 +16,34 @@ use crate::widgets::{
     cycle::Cycle,
     dropdown::Dropdown,
     filepicker::{FilePicker, FilePickerMode, FilePickerOptions},
-    list::{ListAction, ListSelection},
+    list::{ClickActivation, ListAction, ListSelection},
+    stepper::StepPart,
     text_edit::{EditEvent, TextEdit},
 };
 
 use super::pane::{self, PaneAreas, PaneEvent, RowHint, SettingsPane};
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct GeneralPane {
     selected: ListSelection,
     edit: Option<TextEdit>,
     language: Option<Dropdown<String>>,
     picker: Option<FilePicker>,
+    steppers: HitMap<StepPart>,
     error: Option<String>,
+}
+
+impl Default for GeneralPane {
+    fn default() -> Self {
+        Self {
+            selected: ListSelection::clamp().with_click_activation(ClickActivation::SingleClick),
+            edit: None,
+            language: None,
+            picker: None,
+            steppers: HitMap::new(),
+            error: None,
+        }
+    }
 }
 
 impl SettingsPane for GeneralPane {
@@ -37,18 +52,20 @@ impl SettingsPane for GeneralPane {
     }
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, areas: PaneAreas, theme: Theme) {
+        self.steppers.clear();
         let config = ctx.config().snapshot();
+        let language_name = current_language_name();
         let storage_root = self
             .edit
             .as_ref()
             .map(TextEdit::cursor_display)
             .unwrap_or_else(|| config.storage_root.display().to_string());
         let rows = vec![
-            pane::row(
+            pane::stepper_row(
                 0,
                 self.selected.index(),
                 &t!("settings.language"),
-                current_language_name(),
+                &language_name,
                 theme,
             ),
             pane::row(
@@ -60,6 +77,14 @@ impl SettingsPane for GeneralPane {
             ),
         ];
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
+        pane::register_stepper(
+            areas.body,
+            0,
+            &language_name,
+            theme,
+            &mut self.steppers,
+            |part| part,
+        );
         let anchor = pane::row_anchor(areas.body, self.selected.index());
         if let Some(popup) = &mut self.language {
             popup.set_anchor(anchor);
@@ -105,6 +130,19 @@ impl SettingsPane for GeneralPane {
 
         if self.edit.is_some() {
             return self.on_edit_input(ctx, input);
+        }
+
+        if let InputEvent::Mouse(mouse) = input
+            && matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
+            && let Some(hit) = self.steppers.hit_mouse_copied(mouse)
+        {
+            self.selected.select(Some(0));
+            match hit.id {
+                StepPart::Decrement => self.adjust(ctx, false),
+                StepPart::Increment => self.adjust(ctx, true),
+                StepPart::Value => self.open_language(),
+            }
+            return PaneEvent::Handled;
         }
 
         match self.selected.handle_input(&input) {
@@ -229,6 +267,16 @@ impl GeneralPane {
     }
 
     fn on_edit_input(&mut self, ctx: &Services, input: InputEvent) -> PaneEvent {
+        if let InputEvent::Mouse(mouse) = input {
+            if matches!(mouse.kind, MouseKind::Click | MouseKind::RightClick)
+                && self.selected.row_at(mouse.column, mouse.row) != Some(1)
+            {
+                self.edit = None;
+                self.error = None;
+            }
+            return PaneEvent::Handled;
+        }
+
         let event = match self.edit.as_mut() {
             Some(edit) => edit.handle_input(&input),
             None => return PaneEvent::Ignored,

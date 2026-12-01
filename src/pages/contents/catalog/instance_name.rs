@@ -1,4 +1,4 @@
-use ratail::{InputEvent, KeyHint, NavAction, Page, PageEvent};
+use ratail::{HitMap, InputEvent, KeyHint, MouseKind, NavAction, Page, PageEvent};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
+use super::filter::VersionFilter;
 use super::{CatalogRoute, LoaderSelection};
 use crate::services::Services;
 use crate::t;
@@ -17,6 +18,7 @@ pub(super) struct InstanceNamePage {
     driver: usize,
     selection: LoaderSelection,
     input: String,
+    header_hits: HitMap<usize>,
 }
 
 impl InstanceNamePage {
@@ -26,6 +28,7 @@ impl InstanceNamePage {
             driver,
             selection,
             input,
+            header_hits: HitMap::new(),
         }
     }
 
@@ -88,21 +91,55 @@ impl Page<Services, CatalogRoute> for InstanceNamePage {
                 }
                 _ => PageEvent::Ignored,
             },
-            InputEvent::Mouse(_) => PageEvent::Ignored,
+            InputEvent::Mouse(mouse) => {
+                if matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
+                    && let Some(hit) = self.header_hits.hit_mouse_copied(mouse)
+                {
+                    return if self.selection.loader.is_some() && hit.id == 0 {
+                        PageEvent::Navigate(NavAction::Reset(CatalogRoute::GameVersions {
+                            driver: self.driver,
+                            filter: VersionFilter::default(),
+                        }))
+                    } else {
+                        PageEvent::Navigate(NavAction::Pop)
+                    };
+                }
+                PageEvent::Ignored
+            }
         }
     }
 
     fn render(&mut self, ctx: &Services, _route: &CatalogRoute, frame: &mut Frame, area: Rect) {
+        self.header_hits.clear();
         let theme = ctx.ui().theme();
         let [header_area, body_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        super::render_flow_header(
-            frame,
-            header_area,
-            self.selection.game.as_ref(),
-            &t!("catalog.instance_name_suffix"),
-            theme,
-        );
+        let suffix = t!("catalog.instance_name_suffix");
+        match &self.selection.loader {
+            Some(loader) => {
+                let loader_text = loader.to_string();
+                super::render_flow_breadcrumb(
+                    frame,
+                    header_area,
+                    &[
+                        self.selection.game.as_ref(),
+                        loader_text.as_str(),
+                        suffix.as_ref(),
+                    ],
+                    theme,
+                    &mut self.header_hits,
+                );
+            }
+            None => {
+                super::render_flow_breadcrumb(
+                    frame,
+                    header_area,
+                    &[self.selection.game.as_ref(), suffix.as_ref()],
+                    theme,
+                    &mut self.header_hits,
+                );
+            }
+        }
         render_body(&self.input, frame, body_area, theme);
     }
 

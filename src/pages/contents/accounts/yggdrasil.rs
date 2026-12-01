@@ -283,12 +283,12 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
         if self.waiting {
-            vec![KeyHint::new("ESC", t!("common.cancel"))]
+            vec![KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel"))]
         } else {
             vec![
-                KeyHint::new("TAB", t!("accounts.switch_field")),
-                KeyHint::new("ENTER", t!("common.sign_in")),
-                KeyHint::new("ESC", t!("common.cancel")),
+                KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("accounts.switch_field")),
+                KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.sign_in")),
+                KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
             ]
         }
     }

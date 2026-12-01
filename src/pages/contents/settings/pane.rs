@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
-use ratail::{InputEvent, KeyHint};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint};
 use ratatui::{
     Frame,
+    crossterm::event::KeyCode,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -13,7 +14,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
-use crate::widgets::list::ListSelection;
+use crate::widgets::{
+    list::ListSelection,
+    stepper::{StepPart, Stepper},
+};
 
 pub(super) const LABEL_WIDTH: usize = 20;
 
@@ -55,25 +59,28 @@ pub(super) trait SettingsPane {
 }
 
 pub(super) fn row_hints(row: RowHint) -> Vec<KeyHint> {
-    let enter = match row {
-        RowHint::Edit => KeyHint::new("ENTER", t!("common.edit")),
-        RowHint::Select => KeyHint::new("ENTER", t!("common.select")),
-        RowHint::Toggle => KeyHint::new("ENTER", t!("common.toggle")),
-        RowHint::Browse => KeyHint::new("ENTER", t!("settings.pick_path")),
-    };
-    let mut hints = vec![KeyHint::new("↑/↓", t!("common.field")), enter];
+    let enter = KeyHint::new(
+        KeyChord::plain(KeyCode::Enter),
+        match row {
+            RowHint::Edit => t!("common.edit"),
+            RowHint::Select => t!("common.select"),
+            RowHint::Toggle => t!("common.toggle"),
+            RowHint::Browse => t!("settings.pick_path"),
+        },
+    );
+    let mut hints = vec![KeyHint::label("↑/↓", t!("common.field")), enter];
     if row == RowHint::Browse {
-        hints.push(KeyHint::new("E", t!("settings.type_path")));
+        hints.push(KeyHint::new(KeyChord::char('e'), t!("settings.type_path")));
     }
-    hints.push(KeyHint::new("←/→", t!("common.change")));
-    hints.push(KeyHint::new("ESC", t!("common.return")));
+    hints.push(KeyHint::label("←/→", t!("common.change")));
+    hints.push(KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")));
     hints
 }
 
 pub(super) fn edit_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("ENTER", t!("common.save")),
-        KeyHint::new("ESC", t!("common.cancel")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.save")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
     ]
 }
 
@@ -101,6 +108,39 @@ pub(super) fn row(
         Span::styled(pad_label(label), style),
         Span::raw(value),
     ])
+}
+
+pub(super) fn stepper_row(
+    index: usize,
+    selected: usize,
+    label: &str,
+    value: &str,
+    theme: Theme,
+) -> Line<'static> {
+    let style = if index == selected {
+        Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let mut spans = vec![Span::styled(pad_label(label), style)];
+    spans.extend(Stepper::new(value, theme).spans());
+    Line::from(spans)
+}
+
+pub(super) fn register_stepper<T>(
+    area: Rect,
+    index: usize,
+    value: &str,
+    theme: Theme,
+    hits: &mut HitMap<T>,
+    make_id: impl FnMut(StepPart) -> T,
+) {
+    let row_y = area.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+    if row_y >= area.bottom() {
+        return;
+    }
+    let origin_x = area.x.saturating_add(LABEL_WIDTH as u16);
+    Stepper::new(value, theme).register_hits(origin_x, row_y, area.right(), hits, make_id);
 }
 
 pub(super) fn render_rows(

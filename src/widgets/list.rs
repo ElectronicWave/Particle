@@ -6,6 +6,13 @@ use ratatui::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickActivation {
+    DoubleClick,
+    ReselectClick,
+    SingleClick,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListAction {
     Ignored,
     Changed,
@@ -26,6 +33,7 @@ enum Boundary {
 pub struct ListSelection {
     state: ListState,
     boundary: Boundary,
+    click_activation: ClickActivation,
     area: Rect,
     rendered_len: usize,
 }
@@ -41,6 +49,7 @@ impl ListSelection {
         Self {
             state: ListState::default().with_selected(Some(0)),
             boundary: Boundary::Clamp,
+            click_activation: ClickActivation::DoubleClick,
             area: Rect::ZERO,
             rendered_len: 0,
         }
@@ -50,9 +59,15 @@ impl ListSelection {
         Self {
             state: ListState::default().with_selected(Some(selected)),
             boundary: Boundary::Wrap { len: 0 },
+            click_activation: ClickActivation::DoubleClick,
             area: Rect::ZERO,
             rendered_len: 0,
         }
+    }
+
+    pub fn with_click_activation(mut self, activation: ClickActivation) -> Self {
+        self.click_activation = activation;
+        self
     }
 
     pub fn set_area(&mut self, area: Rect, len: usize) {
@@ -63,6 +78,16 @@ impl ListSelection {
     pub fn clear_area(&mut self) {
         self.area = Rect::ZERO;
         self.rendered_len = 0;
+    }
+
+    /// Returns the item index at terminal coordinates `(column, row)` inside
+    /// the last rendered list area.
+    pub fn row_at(&self, column: u16, row: u16) -> Option<usize> {
+        if !self.area.contains(Position::new(column, row)) {
+            return None;
+        }
+        let index = self.state.offset() + (row - self.area.y) as usize;
+        (index < self.rendered_len).then_some(index)
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -166,22 +191,27 @@ impl ListSelection {
                         ListAction::Changed
                     }
                     MouseKind::Click => {
-                        let index = self.state.offset() + (mouse.row - self.area.y) as usize;
-                        if index < self.rendered_len {
-                            self.select(Some(index));
-                            ListAction::Changed
-                        } else {
-                            ListAction::Ignored
+                        let Some(index) = self.row_at(mouse.column, mouse.row) else {
+                            return ListAction::Ignored;
+                        };
+                        let was_selected = self.selected() == Some(index);
+                        self.select(Some(index));
+                        match self.click_activation {
+                            ClickActivation::SingleClick => ListAction::Activate(index),
+                            ClickActivation::ReselectClick if was_selected => {
+                                ListAction::Activate(index)
+                            }
+                            ClickActivation::ReselectClick | ClickActivation::DoubleClick => {
+                                ListAction::Changed
+                            }
                         }
                     }
                     MouseKind::DoubleClick => {
-                        let index = self.state.offset() + (mouse.row - self.area.y) as usize;
-                        if index < self.rendered_len {
-                            self.select(Some(index));
-                            ListAction::Activate(index)
-                        } else {
-                            ListAction::Ignored
-                        }
+                        let Some(index) = self.row_at(mouse.column, mouse.row) else {
+                            return ListAction::Ignored;
+                        };
+                        self.select(Some(index));
+                        ListAction::Activate(index)
                     }
                     _ => ListAction::Ignored,
                 }

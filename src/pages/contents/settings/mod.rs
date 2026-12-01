@@ -3,9 +3,10 @@ mod general;
 mod pane;
 mod runtime;
 
-use ratail::{HitMap, InputEvent, KeyHint, MouseKind, Page, PageEvent};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Page, PageEvent};
 use ratatui::{
     Frame,
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::Line,
@@ -16,7 +17,7 @@ use crate::pages::route::Route;
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
-use crate::widgets::tabs::{TabBar, cycle_index, tab_step};
+use crate::widgets::tabs::{TabBar, TabHit, cycle_index, tab_mouse_target, tab_step};
 
 use pane::{PaneAreas, PaneEvent, SettingsPane};
 
@@ -24,7 +25,7 @@ use pane::{PaneAreas, PaneEvent, SettingsPane};
 pub struct SettingsContent {
     panes: Vec<Box<dyn SettingsPane>>,
     active: usize,
-    tab_hits: HitMap<usize>,
+    tab_hits: HitMap<TabHit>,
 }
 
 impl Default for SettingsContent {
@@ -63,7 +64,7 @@ impl Page<Services> for SettingsContent {
             .collect::<Vec<String>>();
         let label_refs = labels.iter().map(String::as_str).collect::<Vec<&str>>();
         let tabs = TabBar::new(theme, &label_refs, self.active);
-        tabs.register_hits(tabs_area, &mut self.tab_hits, |index| index);
+        tabs.register_hits(tabs_area, &mut self.tab_hits);
         frame.render_widget(tabs, tabs_area);
 
         let pane = &mut self.panes[self.active];
@@ -93,11 +94,9 @@ impl Page<Services> for SettingsContent {
         }
 
         if let InputEvent::Mouse(mouse) = input {
-            if matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
-                && let Some(hit) = self.tab_hits.hit_mouse_copied(mouse)
-            {
-                if hit.id != self.active {
-                    self.active = hit.id;
+            if let Some(target) = tab_mouse_target(&self.tab_hits, mouse, self.active, self.panes.len()) {
+                if target != self.active {
+                    self.active = target;
                     self.panes[self.active].init(ctx);
                 }
                 return PageEvent::Handled;
@@ -121,7 +120,10 @@ impl Page<Services> for SettingsContent {
             return pane.hints();
         }
 
-        let mut hints = vec![KeyHint::new("TAB", t!("common.switch_tab"))];
+        let mut hints = vec![KeyHint::new(
+            KeyChord::plain(KeyCode::Tab),
+            t!("common.switch_tab"),
+        )];
         hints.extend(pane.hints());
         hints
     }

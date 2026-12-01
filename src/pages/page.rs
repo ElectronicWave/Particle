@@ -28,8 +28,8 @@ enum ShellTarget {
 
 fn sidebar_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("↑/↓", t!("common.browse")),
-        KeyHint::new("ENTER", t!("common.focus")),
+        KeyHint::label("↑/↓", t!("common.browse")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.focus")),
     ]
 }
 
@@ -101,8 +101,13 @@ impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
             return match hit.id {
                 ShellTarget::Route(target) => match mouse.kind {
                     MouseKind::Click | MouseKind::DoubleClick => {
-                        self.focus = Focus::Sidebar;
-                        self.navigate_to(route, target)
+                        if target == *route {
+                            self.focus = Focus::Content;
+                            PageEvent::Handled
+                        } else {
+                            self.focus = Focus::Sidebar;
+                            self.navigate_to(route, target)
+                        }
                     }
                     MouseKind::ScrollDown => self.navigate_to(route, route.next()),
                     MouseKind::ScrollUp => self.navigate_to(route, route.previous()),

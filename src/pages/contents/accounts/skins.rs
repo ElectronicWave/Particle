@@ -2,7 +2,9 @@ use elemental::{
     core::auth::{accounts::AccountId, texture::SkinModel},
     launcher::SkinId,
 };
-use ratail::{InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, NavAction, PageEvent, WithModal};
+use ratail::{
+    InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, MouseKind, NavAction, PageEvent, WithModal,
+};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
@@ -18,6 +20,7 @@ use crate::t;
 use crate::theme::Theme;
 use crate::widgets::{
     confirm::Confirmation,
+    dropdown::Dropdown,
     list::{ListAction, ListSelection},
     skin::SkinView,
 };
@@ -73,6 +76,20 @@ impl SkinsPage {
         modals: &mut ModalHost<Services, Self, AccountRoute>,
         input: InputEvent,
     ) -> PageEvent<AccountRoute> {
+        if let InputEvent::Mouse(mouse) = input
+            && mouse.kind == MouseKind::RightClick
+        {
+            let anchor = Rect::new(mouse.column, mouse.row, 1, 1);
+            if let Some(index) = self.list.row_at(mouse.column, mouse.row) {
+                self.list.select(Some(index));
+                self.sync_preview(ctx);
+                self.open_item_context_menu(ctx, modals, anchor);
+            } else {
+                self.open_empty_context_menu(modals, anchor);
+            }
+            return PageEvent::Handled;
+        }
+
         match self.list.handle_input(&input) {
             ListAction::Changed => return PageEvent::Handled,
             ListAction::Activate(_) => {
@@ -86,6 +103,15 @@ impl SkinsPage {
             return PageEvent::Ignored;
         };
 
+        self.execute_action(ctx, modals, action)
+    }
+
+    fn execute_action(
+        &mut self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        action: SkinAction,
+    ) -> PageEvent<AccountRoute> {
         match action {
             SkinAction::Navigate(code) => {
                 self.list.handle_key(code);
@@ -102,6 +128,47 @@ impl SkinsPage {
         }
 
         PageEvent::Handled
+    }
+
+    fn open_item_context_menu(
+        &self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        let title = self
+            .selected_entry(ctx)
+            .map(|(_, name)| name)
+            .unwrap_or_else(|| t!("accounts.skins").into_owned());
+        let mut options = vec![
+            (t!("accounts.skin_select").into_owned(), SkinAction::Choose),
+            (t!("accounts.skin_model").into_owned(), SkinAction::Model),
+            (t!("accounts.rename").into_owned(), SkinAction::Rename),
+            (t!("common.remove").into_owned(), SkinAction::Remove),
+        ];
+        if self.local_selection {
+            options.push((t!("accounts.skin_clear").into_owned(), SkinAction::Clear));
+        }
+        options.push((t!("accounts.skin_import").into_owned(), SkinAction::Import));
+        modals.open(
+            Dropdown::open(title, options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
+    }
+
+    fn open_empty_context_menu(
+        &self,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        let mut options = vec![(t!("accounts.skin_import").into_owned(), SkinAction::Import)];
+        if self.local_selection {
+            options.push((t!("accounts.skin_clear").into_owned(), SkinAction::Clear));
+        }
+        modals.open(
+            Dropdown::open(t!("accounts.skins"), options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
     }
 
     fn choose(&self, ctx: &Services) {
@@ -365,23 +432,23 @@ fn skin_keys(clearable: bool) -> KeyMap<SkinAction> {
     keys.bind_with_hint(
         KeyChord::char('i'),
         SkinAction::Import,
-        KeyHint::new("I", t!("accounts.skin_import")),
+        KeyHint::new(KeyChord::char('i'), t!("accounts.skin_import")),
     );
     keys.bind_with_hint(
         KeyChord::char('m'),
         SkinAction::Model,
-        KeyHint::new("M", t!("accounts.skin_model")),
+        KeyHint::new(KeyChord::char('m'), t!("accounts.skin_model")),
     );
     keys.bind_with_hint(
         KeyChord::char('r'),
         SkinAction::Rename,
-        KeyHint::new("R", t!("accounts.rename")),
+        KeyHint::new(KeyChord::char('r'), t!("accounts.rename")),
     );
     if clearable {
         keys.bind_with_hint(
             KeyChord::char('c'),
             SkinAction::Clear,
-            KeyHint::new("C", t!("accounts.skin_clear")),
+            KeyHint::new(KeyChord::char('c'), t!("accounts.skin_clear")),
         );
     }
     bind_remove_and_back(&mut keys, Some(SkinAction::Remove), SkinAction::Back);

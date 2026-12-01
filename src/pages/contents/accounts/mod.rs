@@ -8,8 +8,8 @@ use elemental::core::auth::{
     accounts::AccountId, authorizers::offline::OFFLINE_AUTHORIZER_ID, texture::SkinModel,
 };
 use ratail::{
-    InputEvent, KeyChord, KeyHint, KeyMap, Modal, ModalHost, ModalOutcome, ModalPage, NavAction,
-    Navigator, Page, PageEvent, Router, Snapshot, SnapshotView,
+    HitMap, InputEvent, KeyChord, KeyHint, KeyMap, Modal, ModalHost, ModalOutcome, ModalPage,
+    MouseKind, NavAction, Navigator, Page, PageEvent, Router, Snapshot, SnapshotView,
 };
 use ratatui::{
     Frame,
@@ -147,6 +147,7 @@ struct NamePrompt {
     empty_error: Cow<'static, str>,
     edit: TextEdit,
     error: Option<String>,
+    hits: HitMap<()>,
 }
 
 impl NamePrompt {
@@ -162,6 +163,7 @@ impl NamePrompt {
             empty_error,
             edit: TextEdit::new(value),
             error: None,
+            hits: HitMap::new(),
         }
     }
 }
@@ -170,6 +172,13 @@ impl Modal<Services> for NamePrompt {
     type Value = String;
 
     fn on_input(&mut self, _ctx: &Services, input: InputEvent) -> ModalOutcome<String> {
+        if let InputEvent::Mouse(mouse) = input {
+            return match (self.hits.hit_mouse_copied(mouse), mouse.kind) {
+                (None, MouseKind::Click | MouseKind::RightClick) => ModalOutcome::Cancelled,
+                _ => ModalOutcome::Handled,
+            };
+        }
+
         match self.edit.handle_input(&input) {
             EditEvent::Submit => {
                 let name = self.edit.input().trim().to_owned();
@@ -190,9 +199,11 @@ impl Modal<Services> for NamePrompt {
     }
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
+        self.hits.clear();
         let theme = ctx.ui().theme();
         let [_, footer] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(area);
+        self.hits.register(footer, ());
         let help_style = match &self.error {
             Some(_) => Style::new().fg(theme.danger),
             None => Style::new().fg(theme.text_dim),
@@ -214,8 +225,8 @@ impl Modal<Services> for NamePrompt {
 
     fn keybindings(&self) -> Vec<KeyHint> {
         vec![
-            KeyHint::new("ENTER", t!("accounts.confirm")),
-            KeyHint::new("ESC", t!("common.cancel")),
+            KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("accounts.confirm")),
+            KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
         ]
     }
 }
@@ -229,7 +240,7 @@ fn bind_list_nav<A: Copy>(
     keys.bind_with_hint(
         KeyChord::plain(KeyCode::Down),
         navigate(KeyCode::Down),
-        KeyHint::new("↑/↓", t!("common.browse")),
+        KeyHint::label("↑/↓", t!("common.browse")),
     );
     for code in [KeyCode::Up, KeyCode::Home, KeyCode::End] {
         keys.bind(KeyChord::plain(code), navigate(code));
@@ -237,7 +248,7 @@ fn bind_list_nav<A: Copy>(
     keys.bind_with_hint(
         KeyChord::plain(KeyCode::Enter),
         choose,
-        KeyHint::new("ENTER", choose_desc),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), choose_desc),
     );
 }
 
@@ -246,14 +257,14 @@ fn bind_remove_and_back<A: Copy>(keys: &mut KeyMap<A>, remove: Option<A>, back: 
         keys.bind_with_hint(
             KeyChord::char('d'),
             remove,
-            KeyHint::new("D", t!("common.remove")),
+            KeyHint::new(KeyChord::char('d'), t!("common.remove")),
         );
         keys.bind(KeyChord::plain(KeyCode::Delete), remove);
     }
     keys.bind_with_hint(
         KeyChord::plain(KeyCode::Esc),
         back,
-        KeyHint::new("ESC", t!("common.return")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
     );
 }
 

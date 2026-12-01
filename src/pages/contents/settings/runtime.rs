@@ -4,7 +4,7 @@ use std::{
 };
 
 use elemental::core::runtime::distribution::Distribution;
-use ratail::{InputEvent, KeyHint, Modal, ModalOutcome, SnapshotStatus};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind, SnapshotStatus};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -20,8 +20,9 @@ use crate::widgets::{
     cycle::Cycle,
     dropdown::Dropdown,
     filepicker::{FilePicker, FilePickerMode, FilePickerOptions},
-    list::{ListAction, ListSelection},
+    list::{ClickActivation, ListAction, ListSelection},
     spinner,
+    stepper::StepPart,
 };
 
 use super::pane::{self, PaneAreas, PaneEvent, RowHint, SettingsPane};
@@ -33,13 +34,27 @@ enum RuntimeChoice {
     Add,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct RuntimePane {
     selected: ListSelection,
     runtime_dropdown: Option<Dropdown<RuntimeChoice>>,
     picker: Option<FilePicker>,
     custom_runtime_paths: Vec<PathBuf>,
+    steppers: HitMap<(usize, StepPart)>,
     error: Option<String>,
+}
+
+impl Default for RuntimePane {
+    fn default() -> Self {
+        Self {
+            selected: ListSelection::clamp().with_click_activation(ClickActivation::SingleClick),
+            runtime_dropdown: None,
+            picker: None,
+            custom_runtime_paths: Vec::new(),
+            steppers: HitMap::new(),
+            error: None,
+        }
+    }
 }
 
 impl SettingsPane for RuntimePane {
@@ -54,6 +69,7 @@ impl SettingsPane for RuntimePane {
     }
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, areas: PaneAreas, theme: Theme) {
+        self.steppers.clear();
         let config = ctx.config().snapshot();
         self.custom_runtime_paths = config.custom_runtime_paths.clone();
 
@@ -64,24 +80,36 @@ impl SettingsPane for RuntimePane {
             .map(|runtimes| runtimes.as_slice())
             .unwrap_or(&[]);
         let java = choice_label(&current_choice(&config), runtimes);
+        let validation = config.runtime_validation.label().into_owned();
         let rows = vec![
-            pane::row(
+            pane::stepper_row(
                 0,
                 self.selected.index(),
                 &t!("settings.java_runtime"),
-                java,
+                &java,
                 theme,
             ),
-            pane::row(
+            pane::stepper_row(
                 1,
                 self.selected.index(),
                 &t!("settings.validation"),
-                config.runtime_validation.label().into_owned(),
+                &validation,
                 theme,
             ),
         ];
 
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
+        pane::register_stepper(areas.body, 0, &java, theme, &mut self.steppers, |part| {
+            (0, part)
+        });
+        pane::register_stepper(
+            areas.body,
+            1,
+            &validation,
+            theme,
+            &mut self.steppers,
+            |part| (1, part),
+        );
         let anchor = pane::row_anchor(areas.body, self.selected.index());
         if let Some(popup) = &mut self.runtime_dropdown {
             popup.set_anchor(anchor);
@@ -142,6 +170,22 @@ impl SettingsPane for RuntimePane {
             };
         }
 
+        if let InputEvent::Mouse(mouse) = input
+            && matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
+            && let Some(hit) = self.steppers.hit_mouse_copied(mouse)
+        {
+            let (row, part) = hit.id;
+            self.selected.select(Some(row));
+            match (row, part) {
+                (0, StepPart::Decrement) => self.adjust(ctx, false),
+                (0, StepPart::Increment) => self.adjust(ctx, true),
+                (0, StepPart::Value) => self.open_runtime_dropdown(ctx),
+                (1, _) => self.activate(ctx),
+                _ => {}
+            }
+            return PaneEvent::Handled;
+        }
+
         match self.selected.handle_input(&input) {
             ListAction::Changed => return PaneEvent::Handled,
             ListAction::Activate(_) => {
@@ -182,7 +226,10 @@ impl SettingsPane for RuntimePane {
         if let Some(popup) = &self.runtime_dropdown {
             let mut hints = popup.keybindings();
             if self.selected_custom_runtime_hint() {
-                hints.push(KeyHint::new("DEL", t!("settings.remove_custom_runtime")));
+                hints.push(KeyHint::new(
+                    KeyChord::plain(KeyCode::Delete),
+                    t!("settings.remove_custom_runtime"),
+                ));
             }
             return hints;
         }
@@ -193,7 +240,7 @@ impl SettingsPane for RuntimePane {
             RowHint::Toggle
         };
         let mut hints = pane::row_hints(row);
-        hints.push(KeyHint::new("R", t!("common.refresh")));
+        hints.push(KeyHint::new(KeyChord::char('r'), t!("common.refresh")));
         hints
     }
 

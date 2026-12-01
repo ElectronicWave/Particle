@@ -4,7 +4,9 @@ use elemental::{
     core::auth::{accounts::AccountId, authorizers::offline::OFFLINE_AUTHORIZER_ID},
     launcher::CapeId,
 };
-use ratail::{InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, NavAction, PageEvent, WithModal};
+use ratail::{
+    InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, MouseKind, NavAction, PageEvent, WithModal,
+};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
@@ -20,6 +22,7 @@ use crate::t;
 use crate::theme::Theme;
 use crate::widgets::{
     confirm::Confirmation,
+    dropdown::Dropdown,
     list::{ListAction, ListSelection},
 };
 
@@ -63,6 +66,20 @@ impl CapesPage {
         modals: &mut ModalHost<Services, Self, AccountRoute>,
         input: InputEvent,
     ) -> PageEvent<AccountRoute> {
+        if let InputEvent::Mouse(mouse) = input
+            && mouse.kind == MouseKind::RightClick
+        {
+            let anchor = Rect::new(mouse.column, mouse.row, 1, 1);
+            if let Some(index) = self.list.row_at(mouse.column, mouse.row) {
+                self.list.select(Some(index));
+                self.sync_preview(ctx);
+                self.open_item_context_menu(ctx, modals, anchor);
+            } else {
+                self.open_empty_context_menu(modals, anchor);
+            }
+            return PageEvent::Handled;
+        }
+
         match self.list.handle_input(&input) {
             ListAction::Changed => return PageEvent::Handled,
             ListAction::Activate(_) => {
@@ -76,6 +93,15 @@ impl CapesPage {
             return PageEvent::Ignored;
         };
 
+        self.execute_action(ctx, modals, action)
+    }
+
+    fn execute_action(
+        &mut self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        action: CapeAction,
+    ) -> PageEvent<AccountRoute> {
         match action {
             CapeAction::Navigate(code) => {
                 self.list.handle_key(code);
@@ -91,6 +117,52 @@ impl CapesPage {
         }
 
         PageEvent::Handled
+    }
+
+    fn open_item_context_menu(
+        &self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        let title = if self.kind == CapeAccountKind::Microsoft {
+            t!("accounts.capes").into_owned()
+        } else {
+            self.selected_entry(ctx)
+                .map(|(_, name)| name)
+                .unwrap_or_else(|| t!("accounts.capes").into_owned())
+        };
+        let mut options = vec![(t!("accounts.cape_select").into_owned(), CapeAction::Choose)];
+        if self.kind != CapeAccountKind::Microsoft {
+            options.push((t!("accounts.rename").into_owned(), CapeAction::Rename));
+            options.push((t!("common.remove").into_owned(), CapeAction::Remove));
+            if self.kind == CapeAccountKind::Local {
+                options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
+            }
+            options.push((t!("accounts.cape_import").into_owned(), CapeAction::Import));
+        }
+        modals.open(
+            Dropdown::open(title, options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
+    }
+
+    fn open_empty_context_menu(
+        &self,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        if self.kind == CapeAccountKind::Microsoft {
+            return;
+        }
+        let mut options = vec![(t!("accounts.cape_import").into_owned(), CapeAction::Import)];
+        if self.kind == CapeAccountKind::Local {
+            options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
+        }
+        modals.open(
+            Dropdown::open(t!("accounts.capes"), options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
     }
 
     fn choose(&self, ctx: &Services) {
@@ -394,18 +466,18 @@ fn cape_keys(kind: CapeAccountKind) -> KeyMap<CapeAction> {
     keys.bind_with_hint(
         KeyChord::char('i'),
         CapeAction::Import,
-        KeyHint::new("I", t!("accounts.cape_import")),
+        KeyHint::new(KeyChord::char('i'), t!("accounts.cape_import")),
     );
     keys.bind_with_hint(
         KeyChord::char('r'),
         CapeAction::Rename,
-        KeyHint::new("R", t!("accounts.rename")),
+        KeyHint::new(KeyChord::char('r'), t!("accounts.rename")),
     );
     if kind == CapeAccountKind::Local {
         keys.bind_with_hint(
             KeyChord::char('c'),
             CapeAction::Clear,
-            KeyHint::new("C", t!("accounts.cape_clear")),
+            KeyHint::new(KeyChord::char('c'), t!("accounts.cape_clear")),
         );
     }
     bind_remove_and_back(&mut keys, Some(CapeAction::Remove), CapeAction::Back);

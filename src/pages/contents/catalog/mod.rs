@@ -8,12 +8,12 @@ use elemental::{
     core::minecraft::MinecraftVersionId,
     driver::{driver::DriverDescriptor, loader_version::LoaderVersionId},
 };
-use ratail::{HitMap, InputEvent, KeyHint, MouseKind, NavAction, Navigator, Page, PageEvent, Router};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, NavAction, Navigator, Page, PageEvent, Router};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -26,8 +26,9 @@ use crate::drivers as driver_display;
 use crate::pages::route::Route;
 use crate::services::{InstallSessionId, Services};
 use crate::theme::Theme;
+use crate::widgets::breadcrumb::Breadcrumb;
 use crate::widgets::cycle::Cycle;
-use crate::widgets::tabs::{TabBar, cycle_index, tab_step};
+use crate::widgets::tabs::{TabBar, TabHit, cycle_index, tab_mouse_target, tab_step};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LoaderSelection {
@@ -73,34 +74,44 @@ impl Router<Services, CatalogRoute> for CatalogRouter {
 
 fn catalog_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("TAB", t!("common.switch_tab")),
-        KeyHint::new("←/→", t!("common.filter")),
-        KeyHint::new("↑/↓", t!("common.scroll")),
-        KeyHint::new("ENTER", t!("common.select")),
-        KeyHint::new("ESC", t!("common.return")),
+        KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.switch_tab")),
+        KeyHint::label("←/→", t!("common.filter")),
+        KeyHint::label("↑/↓", t!("common.scroll")),
+        KeyHint::new(KeyChord::char('/'), t!("common.filter")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
     ]
 }
 
 fn loader_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("TAB", t!("common.switch_tab")),
-        KeyHint::new("↑/↓", t!("common.scroll")),
-        KeyHint::new("ENTER", t!("common.select")),
-        KeyHint::new("ESC", t!("common.versions")),
+        KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.switch_tab")),
+        KeyHint::label("↑/↓", t!("common.scroll")),
+        KeyHint::new(KeyChord::char('/'), t!("common.filter")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.versions")),
+    ]
+}
+
+fn filter_hints() -> Vec<KeyHint> {
+    vec![
+        KeyHint::label("↑/↓", t!("common.scroll")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
     ]
 }
 
 fn name_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("ENTER", t!("common.install")),
-        KeyHint::new("ESC", t!("common.back")),
+        KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.install")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.back")),
     ]
 }
 
 pub struct CatalogContent {
     nav: Navigator<Services, CatalogRoute, CatalogRouter>,
     seen_session: Option<InstallSessionId>,
-    driver_hits: HitMap<usize>,
+    driver_hits: HitMap<TabHit>,
 }
 
 impl CatalogContent {
@@ -142,13 +153,12 @@ impl CatalogContent {
         };
 
         if let InputEvent::Mouse(mouse) = input {
-            if matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
-                && let Some(hit) = self.driver_hits.hit_mouse_copied(*mouse)
-            {
-                if hit.id != driver {
+            let drivers_len = ctx.catalog().drivers().len();
+            if let Some(target) = tab_mouse_target(&self.driver_hits, *mouse, driver, drivers_len) {
+                if target != driver {
                     self.nav.reset(
                         CatalogRoute::GameVersions {
-                            driver: hit.id,
+                            driver: target,
                             filter,
                         },
                         ctx,
@@ -249,12 +259,27 @@ impl Page<Services> for CatalogContent {
     }
 }
 
-fn render_flow_header(frame: &mut Frame, area: Rect, label: &str, suffix: &str, theme: Theme) {
+fn render_filter_bar(frame: &mut Frame, area: Rect, query_display: String, theme: Theme) {
     let line = Line::from(vec![
-        Span::styled(label.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  ›  {suffix}"), Style::new().fg(theme.text_dim)),
+        Span::styled(
+            format!("{}: ", t!("common.filter")),
+            Style::new().fg(theme.accent),
+        ),
+        Span::raw(query_display),
     ]);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_flow_breadcrumb(
+    frame: &mut Frame,
+    area: Rect,
+    segments: &[&str],
+    theme: Theme,
+    hits: &mut HitMap<usize>,
+) {
+    let breadcrumb = Breadcrumb::new(theme, segments);
+    breadcrumb.register_hits(area, hits, |index| index);
+    frame.render_widget(breadcrumb, area);
 }
 
 fn render_driver_tabs(
@@ -263,7 +288,7 @@ fn render_driver_tabs(
     drivers: &[DriverDescriptor],
     selected: usize,
     theme: Theme,
-    hits: &mut HitMap<usize>,
+    hits: &mut HitMap<TabHit>,
 ) {
     let titles = drivers
         .iter()
@@ -271,7 +296,7 @@ fn render_driver_tabs(
         .collect::<Vec<_>>();
     let labels = titles.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
     let tabs = TabBar::new(theme, &labels, selected);
-    tabs.register_hits(area, hits, |index| index);
+    tabs.register_hits(area, hits);
     frame.render_widget(tabs, area);
 }
 
@@ -280,7 +305,7 @@ fn render_filter_tabs(
     area: Rect,
     selected: VersionFilter,
     theme: Theme,
-    hits: &mut HitMap<VersionFilter>,
+    hits: &mut HitMap<TabHit>,
 ) {
     let titles = VersionFilter::ORDER
         .iter()
@@ -292,6 +317,6 @@ fn render_filter_tabs(
         .position(|filter| *filter == selected)
         .unwrap_or(0);
     let tabs = TabBar::new(theme, &labels, index).secondary();
-    tabs.register_hits(area, hits, |i| VersionFilter::ORDER[i]);
+    tabs.register_hits(area, hits);
     frame.render_widget(tabs, area);
 }

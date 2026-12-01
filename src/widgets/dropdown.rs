@@ -1,4 +1,4 @@
-use ratail::{HitMap, InputEvent, KeyHint, Modal, ModalOutcome, MouseKind};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -51,6 +51,11 @@ impl<T> Dropdown<T> {
     /// dropdown themselves set this before rendering it through [`Modal`].
     pub fn set_anchor(&mut self, anchor: Rect) {
         self.anchor = Some(anchor);
+    }
+
+    pub fn with_anchor(mut self, anchor: Rect) -> Self {
+        self.anchor = Some(anchor);
+        self
     }
 
     pub fn selected_value(&self) -> Option<&T> {
@@ -164,9 +169,9 @@ impl<T> Modal<Services> for Dropdown<T> {
 
     fn keybindings(&self) -> Vec<KeyHint> {
         vec![
-            KeyHint::new("↑/↓", t!("common.select")),
-            KeyHint::new("ENTER", t!("common.select")),
-            KeyHint::new("ESC", t!("common.cancel")),
+            KeyHint::label("↑/↓", t!("common.select")),
+            KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
+            KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
         ]
     }
 }

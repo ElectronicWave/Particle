@@ -1,3 +1,4 @@
+pub mod breadcrumb;
 pub mod cape;
 pub mod confirm;
 pub mod cycle;
@@ -9,5 +10,6 @@ pub mod png;
 pub mod sidebar;
 pub mod skin;
 pub mod spinner;
+pub mod stepper;
 pub mod tabs;
 pub mod text_edit;

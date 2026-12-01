@@ -1,4 +1,4 @@
-use ratail::{HitMap, KeyChord};
+use ratail::{HitMap, KeyChord, MouseInput, MouseKind};
 use ratatui::{
     buffer::Buffer,
     crossterm::event::KeyCode,
@@ -15,6 +15,28 @@ const PADDING_LEFT: usize = 1;
 const PADDING_RIGHT: usize = 1;
 const DIVIDER: &str = "│";
 const DIVIDER_WIDTH: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabHit {
+    Bar,
+    Tab(usize),
+}
+
+/// Resolves a mouse click or scroll on a tab bar into the target tab index.
+pub fn tab_mouse_target(
+    hits: &HitMap<TabHit>,
+    mouse: MouseInput,
+    current: usize,
+    len: usize,
+) -> Option<usize> {
+    let hit = hits.hit_mouse_copied(mouse)?;
+    match (hit.id, mouse.kind) {
+        (TabHit::Tab(index), MouseKind::Click | MouseKind::DoubleClick) => Some(index),
+        (_, MouseKind::ScrollUp) => Some(cycle_index(len, current, TabStep::Previous)),
+        (_, MouseKind::ScrollDown) => Some(cycle_index(len, current, TabStep::Next)),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabLevel {
@@ -69,11 +91,12 @@ impl<'a> TabBar<'a> {
         self
     }
 
-    pub fn register_hits<T>(&self, area: Rect, hits: &mut HitMap<T>, mut make_id: impl FnMut(usize) -> T) {
+    pub fn register_hits(&self, area: Rect, hits: &mut HitMap<TabHit>) {
         if self.labels.is_empty() || area.is_empty() {
             return;
         }
 
+        hits.register(area, TabHit::Bar);
         let selected = self.selected.min(self.labels.len() - 1);
         let (start, end) = visible_range(self.labels, selected, area.width as usize);
         let mut x = area.x;
@@ -88,7 +111,7 @@ impl<'a> TabBar<'a> {
             if width == 0 {
                 break;
             }
-            hits.register(Rect::new(x, area.y, width, 1), make_id(start + offset));
+            hits.register(Rect::new(x, area.y, width, 1), TabHit::Tab(start + offset));
             x = x.saturating_add(width);
         }
     }

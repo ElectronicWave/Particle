@@ -2,6 +2,7 @@ use crate::t;
 use ratail::{InputEvent, KeyChord, KeyHint, Page, PageEvent};
 use ratatui::{
     Frame,
+    crossterm::event::KeyCode,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
@@ -14,8 +15,8 @@ use crate::services::Services;
 
 fn home_hints() -> Vec<KeyHint> {
     vec![
-        KeyHint::new("R", t!("common.refresh")),
-        KeyHint::new("ESC", t!("common.return")),
+        KeyHint::new(KeyChord::char('r'), t!("common.refresh")),
+        KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
     ]
 }
 

@@ -9,8 +9,8 @@ use elemental::core::auth::{
     texture::TextureType,
 };
 use ratail::{
-    InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, NavAction, Page, PageEvent, SnapshotStatus,
-    WithModal,
+    InputEvent, KeyChord, KeyHint, KeyMap, ModalHost, MouseKind, NavAction, Page, PageEvent,
+    SnapshotStatus, WithModal,
 };
 use ratatui::{
     Frame,
@@ -161,6 +161,20 @@ impl AccountsListPage {
         modals: &mut ModalHost<Services, Self, AccountRoute>,
         input: InputEvent,
     ) -> PageEvent<AccountRoute> {
+        if let InputEvent::Mouse(mouse) = input
+            && mouse.kind == MouseKind::RightClick
+        {
+            let anchor = Rect::new(mouse.column, mouse.row, 1, 1);
+            if let Some(index) = self.list.row_at(mouse.column, mouse.row) {
+                self.list.select(Some(index));
+                self.sync(ctx);
+                self.open_item_context_menu(ctx, modals, anchor);
+            } else {
+                self.open_empty_context_menu(modals, anchor);
+            }
+            return PageEvent::Handled;
+        }
+
         match self.list.handle_input(&input) {
             WidgetListAction::Changed => return PageEvent::Handled,
             WidgetListAction::Activate(_) => {
@@ -176,6 +190,15 @@ impl AccountsListPage {
             return PageEvent::Ignored;
         };
 
+        self.execute_action(ctx, modals, action)
+    }
+
+    fn execute_action(
+        &mut self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        action: ListAction,
+    ) -> PageEvent<AccountRoute> {
         match action {
             ListAction::Navigate(code) => {
                 self.list.handle_key(code);
@@ -211,6 +234,49 @@ impl AccountsListPage {
         }
 
         PageEvent::Handled
+    }
+
+    fn open_item_context_menu(
+        &self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        let title = self
+            .selected_summary(ctx)
+            .map(|account| account.name)
+            .unwrap_or_else(|| t!("nav.accounts").into_owned());
+        let mut options = vec![
+            (t!("common.select").into_owned(), ListAction::Select),
+            (t!("common.edit").into_owned(), ListAction::Edit),
+        ];
+        if self.capability.skin {
+            options.push((t!("accounts.skins").into_owned(), ListAction::Skins));
+        }
+        if self.capability.cape {
+            options.push((t!("accounts.capes").into_owned(), ListAction::Capes));
+        }
+        options.push((t!("common.remove").into_owned(), ListAction::Remove));
+        options.push((t!("common.add_account").into_owned(), ListAction::Add));
+        modals.open(
+            Dropdown::open(title, options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
+    }
+
+    fn open_empty_context_menu(
+        &self,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        anchor: Rect,
+    ) {
+        let options = vec![
+            (t!("common.add_account").into_owned(), ListAction::Add),
+            (t!("common.refresh").into_owned(), ListAction::Refresh),
+        ];
+        modals.open(
+            Dropdown::open(t!("nav.accounts"), options, 0).with_anchor(anchor),
+            |page, ctx, modals, action| page.execute_action(ctx, modals, action),
+        );
     }
 
     fn open_authorizer_picker(&mut self, modals: &mut ModalHost<Services, Self, AccountRoute>) {
@@ -444,31 +510,31 @@ fn list_keys(capability: AccountCapability) -> KeyMap<ListAction> {
     keys.bind_with_hint(
         KeyChord::char('a'),
         ListAction::Add,
-        KeyHint::new("A", t!("common.add_account")),
+        KeyHint::new(KeyChord::char('a'), t!("common.add_account")),
     );
     keys.bind_with_hint(
         KeyChord::char('e'),
         ListAction::Edit,
-        KeyHint::new("E", t!("common.edit")),
+        KeyHint::new(KeyChord::char('e'), t!("common.edit")),
     );
     if capability.skin {
         keys.bind_with_hint(
             KeyChord::char('s'),
             ListAction::Skins,
-            KeyHint::new("S", t!("accounts.skins")),
+            KeyHint::new(KeyChord::char('s'), t!("accounts.skins")),
         );
     }
     if capability.cape {
         keys.bind_with_hint(
             KeyChord::char('c'),
             ListAction::Capes,
-            KeyHint::new("C", t!("accounts.capes")),
+            KeyHint::new(KeyChord::char('c'), t!("accounts.capes")),
         );
     }
     keys.bind_with_hint(
         KeyChord::char('r'),
         ListAction::Refresh,
-        KeyHint::new("R", t!("common.refresh")),
+        KeyHint::new(KeyChord::char('r'), t!("common.refresh")),
     );
     bind_remove_and_back(&mut keys, Some(ListAction::Remove), ListAction::Back);
     keys
@@ -611,7 +677,7 @@ impl Page<Services, AccountRoute> for MicrosoftAuthPage {
     }
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
-        vec![KeyHint::new("ESC", t!("common.cancel"))]
+        vec![KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel"))]
     }
 
     fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> Option<NavAction<AccountRoute>> {

@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
     let mut app = App::new(services, AppRouter, Route::Home);
     app.bind_global(
         KeyChord::ctrl('q'),
-        KeyHint::new("Ctrl+Q", t!("common.quit")),
+        KeyHint::new(KeyChord::ctrl('q'), t!("common.quit")),
         |_| AppFlow::Exit,
     );
     app.set_hint_renderer(hints::render);

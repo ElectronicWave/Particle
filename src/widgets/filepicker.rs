@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use ratail::{HitMap, InputEvent, KeyHint, Modal, ModalOutcome, MouseKind};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -17,6 +17,7 @@ use ratatui::{
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
+use crate::widgets::breadcrumb::Breadcrumb;
 use crate::widgets::list::ListSelection;
 use crate::widgets::text_edit::{EditEvent, TextEdit};
 
@@ -56,6 +57,7 @@ struct Entry {
 enum PickerRegion {
     Popup,
     List,
+    Breadcrumb(usize),
 }
 
 /// A modal file or directory browser that owns its navigation state.
@@ -64,6 +66,7 @@ pub struct FilePicker {
     title: String,
     mode: FilePickerMode,
     directory: PathBuf,
+    ancestors: Vec<(String, PathBuf)>,
     entries: Vec<Entry>,
     visible: Vec<usize>,
     selected: ListSelection,
@@ -85,6 +88,7 @@ impl FilePicker {
             title: title.into(),
             mode,
             directory: directory.clone(),
+            ancestors: Vec::new(),
             entries: Vec::new(),
             visible: Vec::new(),
             selected: ListSelection::wrap(0),
@@ -106,9 +110,9 @@ impl FilePicker {
     fn load(&mut self, directory: PathBuf) {
         match read_entries(&directory, &self.preferred_extensions) {
             Ok(entries) => {
+                self.ancestors = path_ancestors(&directory);
                 self.directory = directory;
                 self.entries = entries;
-                self.filter = None;
                 self.rebuild_visible();
                 self.error = None;
             }
@@ -195,11 +199,26 @@ impl Modal<Services> for FilePicker {
                     self.selected.previous();
                     ModalOutcome::Handled
                 }
+                (Some(hit), MouseKind::Click | MouseKind::DoubleClick)
+                    if matches!(hit.id, PickerRegion::Breadcrumb(_)) =>
+                {
+                    if let PickerRegion::Breadcrumb(index) = hit.id
+                        && let Some((_, path)) = self.ancestors.get(index)
+                    {
+                        self.load(path.clone());
+                    }
+                    ModalOutcome::Handled
+                }
                 (Some(hit), MouseKind::Click) if hit.id == PickerRegion::List => {
                     let index = self.offset + hit.row as usize;
                     if index < self.visible.len() {
+                        let already_selected = self.selected.selected() == Some(index);
                         self.selected.select(Some(index));
-                        ModalOutcome::Handled
+                        if already_selected {
+                            self.activate()
+                        } else {
+                            ModalOutcome::Handled
+                        }
                     } else {
                         ModalOutcome::Ignored
                     }
@@ -300,11 +319,14 @@ impl Modal<Services> for FilePicker {
         .areas(inner);
         self.hits.register(content_area, PickerRegion::List);
 
-        let path = Line::from(Span::styled(
-            self.directory.display().to_string(),
-            Style::new().fg(theme.text_muted),
-        ));
-        frame.render_widget(Paragraph::new(path), path_area);
+        let labels = self
+            .ancestors
+            .iter()
+            .map(|(label, _)| label.as_str())
+            .collect::<Vec<&str>>();
+        let breadcrumb = Breadcrumb::new(theme, &labels);
+        breadcrumb.register_hits(path_area, &mut self.hits, PickerRegion::Breadcrumb);
+        frame.render_widget(breadcrumb, path_area);
 
         if let Some(filter) = &self.filter {
             let line = Line::from(vec![
@@ -358,20 +380,35 @@ impl Modal<Services> for FilePicker {
     fn keybindings(&self) -> Vec<KeyHint> {
         if self.filter.is_some() {
             vec![
-                KeyHint::new("↑/↓", t!("common.select")),
-                KeyHint::new("ENTER", t!("common.open")),
-                KeyHint::new("ESC", t!("common.cancel")),
+                KeyHint::label("↑/↓", t!("common.select")),
+                KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.open")),
+                KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
             ]
         } else {
             vec![
-                KeyHint::new("↑/↓", t!("common.select")),
-                KeyHint::new("ENTER", t!("common.open")),
-                KeyHint::new("SPACE", t!("common.select")),
-                KeyHint::new("/", t!("common.filter")),
-                KeyHint::new("ESC", t!("common.cancel")),
+                KeyHint::label("↑/↓", t!("common.select")),
+                KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.open")),
+                KeyHint::new(KeyChord::char(' '), t!("common.select")),
+                KeyHint::new(KeyChord::char('/'), t!("common.filter")),
+                KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
             ]
         }
     }
+}
+
+fn path_ancestors(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut chain = Vec::new();
+    let mut current = Some(path);
+    while let Some(dir) = current {
+        let label = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| dir.display().to_string());
+        chain.push((label, dir.to_path_buf()));
+        current = dir.parent();
+    }
+    chain.reverse();
+    chain
 }
 
 fn initial_directory(cwd: &Path) -> PathBuf {
