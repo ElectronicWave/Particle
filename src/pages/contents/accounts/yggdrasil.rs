@@ -283,7 +283,10 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
         if self.waiting {
-            vec![KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel"))]
+            vec![KeyHint::new(
+                KeyChord::plain(KeyCode::Esc),
+                t!("common.cancel"),
+            )]
         } else {
             vec![
                 KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("accounts.switch_field")),
@@ -293,17 +296,17 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
         }
     }
 
-    fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> Option<NavAction<AccountRoute>> {
+    fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> PageEvent<AccountRoute> {
         if !self.waiting || ctx.accounts().is_running() {
-            return None;
+            return PageEvent::Ignored;
         }
         self.waiting = false;
         match ctx.accounts().state().snapshot().view().error {
             Some(error) => {
                 self.error = Some(error.to_string());
-                None
+                PageEvent::Ignored
             }
-            None => Some(NavAction::Pop),
+            None => PageEvent::Navigate(NavAction::Pop),
         }
     }
 

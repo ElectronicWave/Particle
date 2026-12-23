@@ -1,9 +1,5 @@
 use ratail::HitMap;
-use ratatui::{
-    layout::Rect,
-    style::Style,
-    text::Span,
-};
+use ratatui::{layout::Rect, style::Style, text::Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::theme::Theme;

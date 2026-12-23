@@ -4,6 +4,18 @@ use crate::t;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum Route {
+    Onboarding(OnboardingRoute),
+    Shell(ShellRoute),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub enum OnboardingRoute {
+    Language,
+    Compliance,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub enum ShellRoute {
     Home,
     Instances,
     Catalog,
@@ -12,18 +24,18 @@ pub enum Route {
     Settings,
 }
 
-const ROUTES: [Route; 6] = [
-    Route::Home,
-    Route::Instances,
-    Route::Catalog,
-    Route::Downloads,
-    Route::Accounts,
-    Route::Settings,
+const SHELL_ROUTES: [ShellRoute; 6] = [
+    ShellRoute::Home,
+    ShellRoute::Instances,
+    ShellRoute::Catalog,
+    ShellRoute::Downloads,
+    ShellRoute::Accounts,
+    ShellRoute::Settings,
 ];
 
-impl Route {
-    pub fn all() -> &'static [Route] {
-        &ROUTES
+impl ShellRoute {
+    pub fn all() -> &'static [ShellRoute] {
+        &SHELL_ROUTES
     }
 
     pub const fn index(self) -> usize {
@@ -49,12 +61,12 @@ impl Route {
     }
 
     pub fn next(self) -> Self {
-        let next_index = self.index().saturating_add(1).min(ROUTES.len() - 1);
-        ROUTES[next_index]
+        let next_index = self.index().saturating_add(1).min(SHELL_ROUTES.len() - 1);
+        SHELL_ROUTES[next_index]
     }
 
     pub fn previous(self) -> Self {
         let previous_index = self.index().saturating_sub(1);
-        ROUTES[previous_index]
+        SHELL_ROUTES[previous_index]
     }
 }

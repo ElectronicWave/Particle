@@ -3,7 +3,9 @@ use elemental::{
     driver::{catalog::LoaderRelease, loader_version::LoaderVersionId},
     launcher::error::Error as LauncherError,
 };
-use ratail::{HitMap, InputEvent, KeyChord, KeyHint, MouseKind, NavAction, Page, PageEvent, SnapshotStatus};
+use ratail::{
+    HitMap, InputEvent, KeyChord, KeyHint, MouseKind, NavAction, Page, PageEvent, SnapshotStatus,
+};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},

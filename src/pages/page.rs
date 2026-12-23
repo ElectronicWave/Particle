@@ -8,7 +8,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::pages::route::Route;
+use crate::pages::route::ShellRoute;
 use crate::services::Services;
 use crate::widgets::panel;
 use crate::widgets::sidebar::Sidebar;
@@ -22,7 +22,7 @@ enum Focus {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum ShellTarget {
     Sidebar,
-    Route(Route),
+    Route(ShellRoute),
     Content,
 }
 
@@ -48,7 +48,7 @@ impl<C> ShellPage<C> {
         }
     }
 
-    fn on_sidebar_key(&mut self, route: &Route, key: KeyChord) -> PageEvent<Route> {
+    fn on_sidebar_key(&mut self, route: &ShellRoute, key: KeyChord) -> PageEvent<ShellRoute> {
         match key.code {
             KeyCode::Down => self.navigate_to(route, route.next()),
             KeyCode::Up => self.navigate_to(route, route.previous()),
@@ -60,7 +60,7 @@ impl<C> ShellPage<C> {
         }
     }
 
-    fn navigate_to(&self, current: &Route, target: Route) -> PageEvent<Route> {
+    fn navigate_to(&self, current: &ShellRoute, target: ShellRoute) -> PageEvent<ShellRoute> {
         if target == *current {
             PageEvent::Handled
         } else {
@@ -69,31 +69,36 @@ impl<C> ShellPage<C> {
     }
 }
 
-impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
-    fn init(&mut self, ctx: &Services, route: &Route) {
+impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for ShellPage<C> {
+    fn init(&mut self, ctx: &Services, route: &ShellRoute) {
         self.content.init(ctx, route);
     }
 
-    fn resume(&mut self, ctx: &Services, route: &Route) {
+    fn resume(&mut self, ctx: &Services, route: &ShellRoute) {
         self.content.resume(ctx, route);
     }
 
-    fn pause(&mut self, ctx: &Services, route: &Route) {
+    fn pause(&mut self, ctx: &Services, route: &ShellRoute) {
         self.content.pause(ctx, route);
     }
 
-    fn dispose(&mut self, ctx: &Services, route: &Route) {
+    fn dispose(&mut self, ctx: &Services, route: &ShellRoute) {
         self.content.dispose(ctx, route);
     }
 
-    fn keybindings(&self, route: &Route) -> Vec<KeyHint> {
+    fn keybindings(&self, route: &ShellRoute) -> Vec<KeyHint> {
         match self.focus {
             Focus::Sidebar => sidebar_hints(),
             Focus::Content => self.content.keybindings(route),
         }
     }
 
-    fn on_input(&mut self, ctx: &Services, route: &Route, input: InputEvent) -> PageEvent<Route> {
+    fn on_input(
+        &mut self,
+        ctx: &Services,
+        route: &ShellRoute,
+        input: InputEvent,
+    ) -> PageEvent<ShellRoute> {
         if let InputEvent::Mouse(mouse) = input {
             let Some(hit) = self.hits.hit_mouse_copied(mouse) else {
                 return PageEvent::Ignored;
@@ -161,11 +166,11 @@ impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
         }
     }
 
-    fn poll(&mut self, ctx: &Services, route: &Route) -> Option<NavAction<Route>> {
+    fn poll(&mut self, ctx: &Services, route: &ShellRoute) -> PageEvent<ShellRoute> {
         self.content.poll(ctx, route)
     }
 
-    fn render(&mut self, ctx: &Services, route: &Route, frame: &mut Frame, area: Rect) {
+    fn render(&mut self, ctx: &Services, route: &ShellRoute, frame: &mut Frame, area: Rect) {
         self.hits.clear();
         let theme = ctx.ui().theme();
         let [sidebar_area, _gutter, content_area] = Layout::horizontal([
@@ -175,7 +180,7 @@ impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
         ])
         .areas(area);
 
-        let sidebar_items = Route::all()
+        let sidebar_items = ShellRoute::all()
             .iter()
             .map(|route| route.label().to_string())
             .collect::<Vec<String>>();
@@ -194,7 +199,7 @@ impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
             .borders(Borders::ALL)
             .padding(Padding::horizontal(1))
             .inner(sidebar_area);
-        for (index, item_route) in Route::all().iter().enumerate() {
+        for (index, item_route) in ShellRoute::all().iter().enumerate() {
             if (index as u16) >= sidebar_inner.height {
                 break;
             }
@@ -214,7 +219,7 @@ impl<C: Page<Services> + 'static> Page<Services> for ShellPage<C> {
 }
 
 fn sidebar_width() -> u16 {
-    let longest = Route::all()
+    let longest = ShellRoute::all()
         .iter()
         .map(|route| UnicodeWidthStr::width(route.label().as_ref()))
         .max()

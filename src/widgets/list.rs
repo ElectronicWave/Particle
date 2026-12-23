@@ -98,6 +98,10 @@ impl ListSelection {
         self.selected().unwrap_or_default()
     }
 
+    pub fn offset(&self) -> usize {
+        self.state.offset()
+    }
+
     pub fn select(&mut self, selected: Option<usize>) {
         self.state.select(selected);
     }

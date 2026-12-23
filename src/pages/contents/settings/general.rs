@@ -32,7 +32,6 @@ pub(super) struct GeneralPane {
     steppers: HitMap<StepPart>,
     error: Option<String>,
 }
-
 impl Default for GeneralPane {
     fn default() -> Self {
         Self {
@@ -77,15 +76,17 @@ impl SettingsPane for GeneralPane {
             ),
         ];
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
+        let offset = self.selected.offset();
         pane::register_stepper(
             areas.body,
+            offset,
             0,
             &language_name,
             theme,
             &mut self.steppers,
             |part| part,
         );
-        let anchor = pane::row_anchor(areas.body, self.selected.index());
+        let anchor = pane::row_anchor(areas.body, offset, self.selected.index());
         if let Some(popup) = &mut self.language {
             popup.set_anchor(anchor);
             popup.render(ctx, frame, areas.full);
@@ -206,7 +207,6 @@ impl SettingsPane for GeneralPane {
         pane::error_status(self.error.as_ref(), theme)
     }
 }
-
 impl GeneralPane {
     fn activate(&mut self, ctx: &Services) {
         match self.selected.index() {

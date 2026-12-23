@@ -9,7 +9,7 @@ use elemental::core::auth::{
 };
 use ratail::{
     HitMap, InputEvent, KeyChord, KeyHint, KeyMap, Modal, ModalHost, ModalOutcome, ModalPage,
-    MouseKind, NavAction, Navigator, Page, PageEvent, Router, Snapshot, SnapshotView,
+    MouseKind, Navigator, Page, PageEvent, PageOutcome, Router, Snapshot, SnapshotView,
 };
 use ratatui::{
     Frame,
@@ -21,7 +21,7 @@ use ratatui::{
 };
 
 use crate::pages::content::render_message;
-use crate::pages::route::Route;
+use crate::pages::route::ShellRoute;
 use crate::services::{CapeState, Services, SkinState};
 use crate::t;
 use crate::theme::Theme;
@@ -106,37 +106,45 @@ impl AccountsContent {
     }
 }
 
-impl Page<Services> for AccountsContent {
-    fn resume(&mut self, ctx: &Services, _route: &Route) {
+impl Page<Services, ShellRoute> for AccountsContent {
+    fn resume(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.nav.resume_current(ctx);
     }
 
-    fn pause(&mut self, ctx: &Services, _route: &Route) {
+    fn pause(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.nav.pause_current(ctx);
     }
 
-    fn dispose(&mut self, ctx: &Services, _route: &Route) {
+    fn dispose(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.nav.dispose_all(ctx);
     }
 
-    fn render(&mut self, ctx: &Services, _route: &Route, frame: &mut Frame, area: Rect) {
+    fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
         self.nav.render(ctx, frame, area);
     }
 
-    fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
-        if self.nav.handle_input(ctx, input) {
-            PageEvent::Handled
-        } else {
-            PageEvent::Ignored
+    fn on_input(
+        &mut self,
+        ctx: &Services,
+        _route: &ShellRoute,
+        input: InputEvent,
+    ) -> PageEvent<ShellRoute> {
+        match self.nav.handle_input(ctx, input) {
+            PageOutcome::Ignored => PageEvent::Ignored,
+            PageOutcome::Handled => PageEvent::Handled,
+            PageOutcome::Exit => PageEvent::Exit,
         }
     }
 
-    fn poll(&mut self, ctx: &Services, _route: &Route) -> Option<NavAction<Route>> {
-        self.nav.poll_current(ctx);
-        None
+    fn poll(&mut self, ctx: &Services, _route: &ShellRoute) -> PageEvent<ShellRoute> {
+        match self.nav.poll_current(ctx) {
+            PageOutcome::Ignored => PageEvent::Ignored,
+            PageOutcome::Handled => PageEvent::Handled,
+            PageOutcome::Exit => PageEvent::Exit,
+        }
     }
 
-    fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
+    fn keybindings(&self, _route: &ShellRoute) -> Vec<KeyHint> {
         self.nav.keybindings()
     }
 }

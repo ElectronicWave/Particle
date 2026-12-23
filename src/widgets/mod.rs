@@ -13,3 +13,4 @@ pub mod spinner;
 pub mod stepper;
 pub mod tabs;
 pub mod text_edit;
+pub mod text_prompt;

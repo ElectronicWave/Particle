@@ -16,7 +16,7 @@ elemental = { git = "https://github.com/ElectronicWave/Elemental", branch = "mai
 ] }
 anyhow = "1.0.102"
 jiff = "1.0.1"
-ratail = { git = "https://github.com/ElectronicWave/ratail" }
+ratail = { git = "https://github.com/ElectronicWave/ratail", branch = "main" }
 ratatui = "0.30.0"
 png = "0.18"
 percent-encoding = "2.3"

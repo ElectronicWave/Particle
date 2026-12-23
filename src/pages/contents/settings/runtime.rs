@@ -4,7 +4,9 @@ use std::{
 };
 
 use elemental::core::runtime::distribution::Distribution;
-use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind, SnapshotStatus};
+use ratail::{
+    HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind, SnapshotStatus,
+};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -99,18 +101,26 @@ impl SettingsPane for RuntimePane {
         ];
 
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
-        pane::register_stepper(areas.body, 0, &java, theme, &mut self.steppers, |part| {
-            (0, part)
-        });
+        let offset = self.selected.offset();
         pane::register_stepper(
             areas.body,
+            offset,
+            0,
+            &java,
+            theme,
+            &mut self.steppers,
+            |part| (0, part),
+        );
+        pane::register_stepper(
+            areas.body,
+            offset,
             1,
             &validation,
             theme,
             &mut self.steppers,
             |part| (1, part),
         );
-        let anchor = pane::row_anchor(areas.body, self.selected.index());
+        let anchor = pane::row_anchor(areas.body, offset, self.selected.index());
         if let Some(popup) = &mut self.runtime_dropdown {
             popup.set_anchor(anchor);
             popup.render(ctx, frame, areas.full);
@@ -405,11 +415,7 @@ impl RuntimePane {
         };
 
         let mut config = ctx.config().snapshot();
-        if !config
-            .custom_runtime_paths
-            .iter()
-            .any(|existing| *existing == path)
-        {
+        if !config.custom_runtime_paths.contains(&path) {
             config.custom_runtime_paths.push(path.clone());
         }
         config.java_runtime_path = Some(path);

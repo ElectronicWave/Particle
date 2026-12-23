@@ -2417,7 +2417,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 [[package]]
 name = "ratail"
 version = "0.1.0"
-source = "git+https://github.com/ElectronicWave/ratail#ae41aaff79288bff386e6876e7ba7950184bbe14"
+source = "git+https://github.com/ElectronicWave/ratail?branch=main#402962e9ef70df32e08f96850c01aff4d6d82ede"
 dependencies = [
  "arc-swap",
  "crossterm",

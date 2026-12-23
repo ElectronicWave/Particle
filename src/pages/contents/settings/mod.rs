@@ -1,5 +1,6 @@
 mod downloads;
 mod general;
+mod launch;
 mod pane;
 mod runtime;
 
@@ -13,7 +14,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::pages::route::Route;
+use crate::pages::route::ShellRoute;
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
@@ -33,6 +34,7 @@ impl Default for SettingsContent {
         Self {
             panes: vec![
                 Box::new(general::GeneralPane::default()),
+                Box::new(launch::LaunchPane::default()),
                 Box::new(runtime::RuntimePane::default()),
                 Box::new(downloads::DownloadsPane::default()),
             ],
@@ -42,12 +44,12 @@ impl Default for SettingsContent {
     }
 }
 
-impl Page<Services> for SettingsContent {
-    fn init(&mut self, ctx: &Services, _route: &Route) {
+impl Page<Services, ShellRoute> for SettingsContent {
+    fn init(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.panes[self.active].init(ctx);
     }
 
-    fn render(&mut self, ctx: &Services, _route: &Route, frame: &mut Frame, area: Rect) {
+    fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
         self.tab_hits.clear();
         let theme = ctx.ui().theme();
         let [tabs_area, body_area, status_area] = Layout::vertical([
@@ -84,7 +86,12 @@ impl Page<Services> for SettingsContent {
         );
     }
 
-    fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
+    fn on_input(
+        &mut self,
+        ctx: &Services,
+        _route: &ShellRoute,
+        input: InputEvent,
+    ) -> PageEvent<ShellRoute> {
         let is_modal = self.panes[self.active].is_modal();
         if self.panes[self.active].on_input(ctx, input.clone()) == PaneEvent::Handled {
             return PageEvent::Handled;
@@ -94,7 +101,9 @@ impl Page<Services> for SettingsContent {
         }
 
         if let InputEvent::Mouse(mouse) = input {
-            if let Some(target) = tab_mouse_target(&self.tab_hits, mouse, self.active, self.panes.len()) {
+            if let Some(target) =
+                tab_mouse_target(&self.tab_hits, mouse, self.active, self.panes.len())
+            {
                 if target != self.active {
                     self.active = target;
                     self.panes[self.active].init(ctx);
@@ -114,7 +123,7 @@ impl Page<Services> for SettingsContent {
         }
     }
 
-    fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
+    fn keybindings(&self, _route: &ShellRoute) -> Vec<KeyHint> {
         let pane = &self.panes[self.active];
         if pane.is_modal() {
             return pane.hints();

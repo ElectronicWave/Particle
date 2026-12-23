@@ -10,7 +10,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::pages::route::Route;
+use crate::pages::route::ShellRoute;
 use crate::services::Services;
 
 fn home_hints() -> Vec<KeyHint> {
@@ -23,13 +23,13 @@ fn home_hints() -> Vec<KeyHint> {
 #[derive(Debug, Default)]
 pub struct HomeContent;
 
-impl Page<Services> for HomeContent {
-    fn init(&mut self, ctx: &Services, _route: &Route) {
+impl Page<Services, ShellRoute> for HomeContent {
+    fn init(&mut self, ctx: &Services, _route: &ShellRoute) {
         ctx.accounts().load();
         ctx.instances().load();
     }
 
-    fn render(&mut self, ctx: &Services, _route: &Route, frame: &mut Frame, area: Rect) {
+    fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
         let theme = ctx.ui().theme();
         let config = ctx.config().snapshot();
         let account = account_label(ctx);
@@ -65,7 +65,12 @@ impl Page<Services> for HomeContent {
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
 
-    fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
+    fn on_input(
+        &mut self,
+        ctx: &Services,
+        _route: &ShellRoute,
+        input: InputEvent,
+    ) -> PageEvent<ShellRoute> {
         match input {
             InputEvent::Key(key) if key == KeyChord::char('r') => {
                 ctx.accounts().load();
@@ -76,7 +81,7 @@ impl Page<Services> for HomeContent {
         }
     }
 
-    fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
+    fn keybindings(&self, _route: &ShellRoute) -> Vec<KeyHint> {
         home_hints()
     }
 }

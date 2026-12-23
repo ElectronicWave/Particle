@@ -24,6 +24,7 @@ pub(super) const LABEL_WIDTH: usize = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowHint {
     Edit,
+    Input,
     Select,
     Toggle,
     Browse,
@@ -63,17 +64,26 @@ pub(super) fn row_hints(row: RowHint) -> Vec<KeyHint> {
         KeyChord::plain(KeyCode::Enter),
         match row {
             RowHint::Edit => t!("common.edit"),
+            RowHint::Input => t!("common.edit"),
             RowHint::Select => t!("common.select"),
             RowHint::Toggle => t!("common.toggle"),
             RowHint::Browse => t!("settings.pick_path"),
         },
     );
     let mut hints = vec![KeyHint::label("↑/↓", t!("common.field")), enter];
-    if row == RowHint::Browse {
-        hints.push(KeyHint::new(KeyChord::char('e'), t!("settings.type_path")));
+    match row {
+        RowHint::Edit | RowHint::Select => {
+            hints.push(KeyHint::label("←/→", t!("common.change")));
+        }
+        RowHint::Browse => {
+            hints.push(KeyHint::new(KeyChord::char('e'), t!("settings.type_path")));
+        }
+        RowHint::Input | RowHint::Toggle => {}
     }
-    hints.push(KeyHint::label("←/→", t!("common.change")));
-    hints.push(KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")));
+    hints.push(KeyHint::new(
+        KeyChord::plain(KeyCode::Esc),
+        t!("common.return"),
+    ));
     hints
 }
 
@@ -129,13 +139,19 @@ pub(super) fn stepper_row(
 
 pub(super) fn register_stepper<T>(
     area: Rect,
+    offset: usize,
     index: usize,
     value: &str,
     theme: Theme,
     hits: &mut HitMap<T>,
     make_id: impl FnMut(StepPart) -> T,
 ) {
-    let row_y = area.y.saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
+    let Some(visible_row) = index.checked_sub(offset) else {
+        return;
+    };
+    let row_y = area
+        .y
+        .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX));
     if row_y >= area.bottom() {
         return;
     }
@@ -160,11 +176,15 @@ pub(super) fn render_rows(
     frame.render_stateful_widget(list, area, selected.state_mut());
 }
 
-pub(super) fn row_anchor(area: Rect, index: usize) -> Rect {
-    let offset = u16::try_from(index).unwrap_or(u16::MAX);
+pub(super) fn row_anchor(area: Rect, offset: usize, index: usize) -> Rect {
+    let visible_row = index.saturating_sub(offset);
+    let row_offset = u16::try_from(visible_row).unwrap_or(u16::MAX);
     Rect {
         x: area.x + LABEL_WIDTH as u16,
-        y: area.y.saturating_add(offset),
+        y: area
+            .y
+            .saturating_add(row_offset)
+            .min(area.bottom().saturating_sub(1)),
         width: 1,
         height: 1,
     }

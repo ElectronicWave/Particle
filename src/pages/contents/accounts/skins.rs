@@ -343,9 +343,9 @@ impl WithModal<Services, AccountRoute> for SkinsPage {
         ctx: &Services,
         _route: &AccountRoute,
         _modals: &mut ModalHost<Services, Self, AccountRoute>,
-    ) -> Option<NavAction<AccountRoute>> {
+    ) -> PageEvent<AccountRoute> {
         self.sync_preview(ctx);
-        None
+        PageEvent::Ignored
     }
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {

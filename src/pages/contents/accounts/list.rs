@@ -628,9 +628,9 @@ impl WithModal<Services, AccountRoute> for AccountsListPage {
         ctx: &Services,
         _route: &AccountRoute,
         _modals: &mut ModalHost<Services, Self, AccountRoute>,
-    ) -> Option<NavAction<AccountRoute>> {
+    ) -> PageEvent<AccountRoute> {
         self.sync(ctx);
-        None
+        PageEvent::Ignored
     }
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
@@ -677,14 +677,17 @@ impl Page<Services, AccountRoute> for MicrosoftAuthPage {
     }
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
-        vec![KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel"))]
+        vec![KeyHint::new(
+            KeyChord::plain(KeyCode::Esc),
+            t!("common.cancel"),
+        )]
     }
 
-    fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> Option<NavAction<AccountRoute>> {
+    fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> PageEvent<AccountRoute> {
         if ctx.accounts().authorization() == AuthorizationState::Idle {
-            Some(NavAction::Pop)
+            PageEvent::Navigate(NavAction::Pop)
         } else {
-            None
+            PageEvent::Ignored
         }
     }
 

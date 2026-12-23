@@ -8,7 +8,10 @@ use elemental::{
     core::minecraft::MinecraftVersionId,
     driver::{driver::DriverDescriptor, loader_version::LoaderVersionId},
 };
-use ratail::{HitMap, InputEvent, KeyChord, KeyHint, NavAction, Navigator, Page, PageEvent, Router};
+use ratail::{
+    HitMap, InputEvent, KeyChord, KeyHint, NavAction, Navigator, Page, PageEvent, PageOutcome,
+    Router,
+};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
@@ -23,7 +26,7 @@ use self::game_versions::GameVersionsPage;
 use self::instance_name::InstanceNamePage;
 use self::loader_versions::LoaderVersionsPage;
 use crate::drivers as driver_display;
-use crate::pages::route::Route;
+use crate::pages::route::ShellRoute;
 use crate::services::{InstallSessionId, Services};
 use crate::theme::Theme;
 use crate::widgets::breadcrumb::Breadcrumb;
@@ -145,7 +148,11 @@ impl CatalogContent {
             .unwrap_or(filter)
     }
 
-    fn handle_header(&mut self, ctx: &Services, input: &InputEvent) -> Option<PageEvent<Route>> {
+    fn handle_header(
+        &mut self,
+        ctx: &Services,
+        input: &InputEvent,
+    ) -> Option<PageEvent<ShellRoute>> {
         let (driver, filter, game_versions) = match self.nav.current_route()? {
             CatalogRoute::GameVersions { driver, filter } => (*driver, *filter, true),
             CatalogRoute::LoaderVersions { driver, filter, .. } => (*driver, *filter, false),
@@ -198,23 +205,23 @@ impl CatalogContent {
     }
 }
 
-impl Page<Services> for CatalogContent {
-    fn resume(&mut self, ctx: &Services, _route: &Route) {
+impl Page<Services, ShellRoute> for CatalogContent {
+    fn resume(&mut self, ctx: &Services, _route: &ShellRoute) {
         if self.seen_session.is_none() {
             self.seen_session = ctx.install().latest_session();
         }
         self.nav.resume_current(ctx);
     }
 
-    fn pause(&mut self, ctx: &Services, _route: &Route) {
+    fn pause(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.nav.pause_current(ctx);
     }
 
-    fn dispose(&mut self, ctx: &Services, _route: &Route) {
+    fn dispose(&mut self, ctx: &Services, _route: &ShellRoute) {
         self.nav.dispose_all(ctx);
     }
 
-    fn render(&mut self, ctx: &Services, _route: &Route, frame: &mut Frame, area: Rect) {
+    fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
         self.driver_hits.clear();
         let theme = ctx.ui().theme();
         let [driver_area, body_area] =
@@ -231,30 +238,38 @@ impl Page<Services> for CatalogContent {
         self.nav.render(ctx, frame, body_area);
     }
 
-    fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
+    fn on_input(
+        &mut self,
+        ctx: &Services,
+        _route: &ShellRoute,
+        input: InputEvent,
+    ) -> PageEvent<ShellRoute> {
         if let Some(event) = self.handle_header(ctx, &input) {
             return event;
         }
-        if self.nav.handle_input(ctx, input) {
-            PageEvent::Handled
-        } else {
-            PageEvent::Ignored
+        match self.nav.handle_input(ctx, input) {
+            PageOutcome::Ignored => PageEvent::Ignored,
+            PageOutcome::Handled => PageEvent::Handled,
+            PageOutcome::Exit => PageEvent::Exit,
         }
     }
 
-    fn poll(&mut self, ctx: &Services, _route: &Route) -> Option<NavAction<Route>> {
+    fn poll(&mut self, ctx: &Services, _route: &ShellRoute) -> PageEvent<ShellRoute> {
         let latest = ctx.install().latest_session();
         if latest != self.seen_session {
             self.seen_session = latest;
             if latest.is_some() {
-                return Some(NavAction::Replace(Route::Downloads));
+                return PageEvent::Navigate(NavAction::Replace(ShellRoute::Downloads));
             }
         }
-        self.nav.poll_current(ctx);
-        None
+        match self.nav.poll_current(ctx) {
+            PageOutcome::Ignored => PageEvent::Ignored,
+            PageOutcome::Handled => PageEvent::Handled,
+            PageOutcome::Exit => PageEvent::Exit,
+        }
     }
 
-    fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
+    fn keybindings(&self, _route: &ShellRoute) -> Vec<KeyHint> {
         self.nav.keybindings()
     }
 }
