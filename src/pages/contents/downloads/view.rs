@@ -91,7 +91,14 @@ fn render_session_list(
                     format!("{:.0}%", detail::progress_ratio(&session.progress) * 100.0),
                     theme.text_dim,
                 ),
+                InstallPhase::Cancelling => (
+                    t!("downloads.status_cancelling").into_owned(),
+                    theme.warning,
+                ),
                 InstallPhase::Done => (t!("downloads.status_done").into_owned(), theme.success),
+                InstallPhase::Cancelled => {
+                    (t!("downloads.status_cancelled").into_owned(), theme.warning)
+                }
                 InstallPhase::Failed(_) => {
                     (t!("downloads.status_failed").into_owned(), theme.danger)
                 }

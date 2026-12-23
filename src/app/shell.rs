@@ -1,0 +1,24 @@
+use std::{path::Path, process::Command};
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    open_target(url)
+}
+
+pub fn open_path(path: &Path) -> Result<(), String> {
+    open_target(&path.to_string_lossy())
+}
+
+fn open_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let mut command = Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+
+    command
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("failed to open {target}: {error}"))
+}

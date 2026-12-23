@@ -601,7 +601,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -639,7 +639,7 @@ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 [[package]]
 name = "elemental-addon"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "async-trait",
  "elemental-core",
@@ -660,7 +660,7 @@ dependencies = [
 [[package]]
 name = "elemental-core"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -685,7 +685,7 @@ dependencies = [
 [[package]]
 name = "elemental-driver"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "async-trait",
  "elemental-core",
@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "elemental-infra"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "async-trait",
  "elemental-core",
@@ -722,7 +722,7 @@ dependencies = [
 [[package]]
 name = "elemental-kit"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "elemental-addon",
  "elemental-core",
@@ -736,7 +736,7 @@ dependencies = [
 [[package]]
 name = "elemental-launcher"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "elemental-addon",
  "elemental-core",
@@ -756,7 +756,7 @@ dependencies = [
 [[package]]
 name = "elemental-schema"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "jiff",
  "serde",
@@ -766,7 +766,7 @@ dependencies = [
 [[package]]
 name = "elemental-shared"
 version = "0.3.0"
-source = "git+https://github.com/ElectronicWave/Elemental?branch=main#39722f10fa519d7eacabf4b0fccd6ad971d8b096"
+source = "git+https://github.com/ElectronicWave/Elemental?branch=main#14447dd7cefdda62f6d3569f8a7bd72c5ec78abc"
 dependencies = [
  "dirs",
  "serde",
@@ -800,7 +800,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2027,9 +2027,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "elemental-kit",
+ "jiff",
  "percent-encoding",
  "png",
  "process-wrap",
+ "quick-xml",
  "ratail",
  "ratatui",
  "reqwest",
@@ -2263,9 +2265,9 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
@@ -2676,7 +2678,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2733,7 +2735,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3009,7 +3011,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a766e1110788c36f4fa1c2b71b387a7815aa65f88ce0229841826633d93723e"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3160,7 +3162,7 @@ dependencies = [
  "parking_lot",
  "rustix",
  "signal-hook",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3883,7 +3885,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4248,7 +4250,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

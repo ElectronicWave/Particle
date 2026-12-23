@@ -330,6 +330,18 @@ fn render_launch_status(ctx: &Services, frame: &mut Frame, area: Rect, theme: Th
                 t!("instances.not_found", instance = instance.as_str()),
                 Style::new().fg(theme.danger),
             )],
+            Some(LaunchOutcome::EulaNotAccepted) => vec![Line::styled(
+                t!("compliance.eula_required"),
+                Style::new().fg(theme.warning),
+            )],
+            Some(LaunchOutcome::AlreadyRunning(instance)) => vec![Line::styled(
+                t!("instances.already_running", instance = instance.as_str()),
+                Style::new().fg(theme.warning),
+            )],
+            Some(LaunchOutcome::Busy(instance)) => vec![Line::styled(
+                t!("instances.busy", instance = instance.as_str()),
+                Style::new().fg(theme.warning),
+            )],
             None if view.status == SnapshotStatus::Cancelled => vec![Line::styled(
                 t!("instances.cancelled"),
                 Style::new().fg(theme.text_dim),

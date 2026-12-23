@@ -1,15 +1,18 @@
 use std::{
     borrow::Cow,
+    fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use crate::t;
 use anyhow::{Context, Result, bail};
 use elemental::{
-    core::runtime::{
-        RuntimeValidationMode, default_providers, providers::custom::CustomProvider,
-    },
+    core::auth::accounts::AccountId,
+    core::http::{HttpClientConfig, SwappableClient},
+    core::runtime::{RuntimeValidationMode, default_providers, providers::custom::CustomProvider},
+    infra::downloader::{ElementalDownloader, ElementalDownloaderConfig},
     launcher::{Launcher, RuntimeOptions},
 };
 use serde::{Deserialize, Serialize};
@@ -61,8 +64,25 @@ pub struct LauncherConfig {
     pub java_runtime_path: Option<PathBuf>,
     pub runtime_validation: RuntimeValidation,
     pub download_parallelism: usize,
+    pub download_connect_timeout_secs: u64,
+    pub download_read_timeout_secs: u64,
+    pub download_retry_attempts: usize,
+    pub download_retry_initial_backoff_ms: u64,
+    pub download_retry_max_backoff_ms: u64,
+    pub proxy_url: Option<String>,
     pub custom_runtime_paths: Vec<PathBuf>,
     pub language: Option<String>,
+    pub eula_accepted: bool,
+    pub third_party_acknowledged: bool,
+    pub heap_min_mb: Option<usize>,
+    pub heap_max_mb: Option<usize>,
+    pub extra_jvm_arguments: Vec<String>,
+    pub extra_game_arguments: Vec<String>,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub quick_play_server: Option<String>,
+    pub quick_play_world: Option<String>,
+    pub quick_play_realm: Option<String>,
 }
 
 impl Default for LauncherConfig {
@@ -72,8 +92,25 @@ impl Default for LauncherConfig {
             java_runtime_path: None,
             runtime_validation: RuntimeValidation::Strict,
             download_parallelism: 16,
+            download_connect_timeout_secs: 10,
+            download_read_timeout_secs: 30,
+            download_retry_attempts: 3,
+            download_retry_initial_backoff_ms: 500,
+            download_retry_max_backoff_ms: 8_000,
+            proxy_url: None,
             custom_runtime_paths: Vec::new(),
             language: None,
+            eula_accepted: false,
+            third_party_acknowledged: false,
+            heap_min_mb: None,
+            heap_max_mb: None,
+            extra_jvm_arguments: Vec::new(),
+            extra_game_arguments: Vec::new(),
+            window_width: None,
+            window_height: None,
+            quick_play_server: None,
+            quick_play_world: None,
+            quick_play_realm: None,
         }
     }
 }
@@ -94,12 +131,15 @@ impl LauncherConfig {
 
 /// Per-instance settings loaded from `<storage_root>/versions/<name>/.elemental/particle.toml`.
 ///
-/// Every field is optional so an instance only overrides what it needs. Omitted fields
-/// inherit the launcher-wide configuration.
+/// Every field is optional so an instance only overrides what it needs. Heap bounds
+/// inherit independently; window dimensions are overridden as a pair. Other omitted
+/// fields inherit the launcher-wide configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstanceConfig {
+    pub account_id: Option<AccountId>,
     pub runtime: InstanceRuntimeConfig,
+    pub launch: InstanceLaunchConfig,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +148,101 @@ pub struct InstanceRuntimeConfig {
     pub java_major_version: Option<usize>,
     pub path: Option<PathBuf>,
     pub validation: Option<RuntimeValidation>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstanceLaunchConfig {
+    pub heap_min_mb: Option<usize>,
+    pub heap_max_mb: Option<usize>,
+    pub extra_jvm_arguments: Option<Vec<String>>,
+    pub extra_game_arguments: Option<Vec<String>>,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub quick_play_server: Option<String>,
+    pub quick_play_world: Option<String>,
+    pub quick_play_realm: Option<String>,
+    pub quick_play_disabled: bool,
+}
+
+pub fn validate_launch_config(config: &LauncherConfig) -> Result<()> {
+    validate_heap(config.heap_min_mb, config.heap_max_mb)?;
+    validate_window(config.window_width, config.window_height)?;
+    let quick_play_targets = quick_play_target_count(
+        config.quick_play_server.as_ref(),
+        config.quick_play_world.as_ref(),
+        config.quick_play_realm.as_ref(),
+    );
+    if quick_play_targets > 1 {
+        bail!("{}", t!("settings.quick_play_one"));
+    }
+    Ok(())
+}
+
+pub fn validate_instance_launch_config(config: &InstanceLaunchConfig) -> Result<()> {
+    validate_heap(config.heap_min_mb, config.heap_max_mb)?;
+    validate_window(config.window_width, config.window_height)?;
+    let quick_play_targets = quick_play_target_count(
+        config.quick_play_server.as_ref(),
+        config.quick_play_world.as_ref(),
+        config.quick_play_realm.as_ref(),
+    );
+    if quick_play_targets > 1 {
+        bail!("{}", t!("settings.quick_play_one"));
+    }
+    if config.quick_play_disabled && quick_play_targets > 0 {
+        bail!("{}", t!("settings.quick_play_disabled_conflict"));
+    }
+    Ok(())
+}
+
+fn validate_heap(minimum: Option<usize>, maximum: Option<usize>) -> Result<()> {
+    if minimum.is_some_and(|value| value == 0) || maximum.is_some_and(|value| value == 0) {
+        bail!("{}", t!("settings.positive_number"));
+    }
+    if let (Some(minimum), Some(maximum)) = (minimum, maximum)
+        && minimum > maximum
+    {
+        bail!("{}", t!("settings.heap_order"));
+    }
+    Ok(())
+}
+
+fn validate_window(width: Option<u32>, height: Option<u32>) -> Result<()> {
+    if width.is_some() != height.is_some() {
+        bail!("{}", t!("settings.window_pair"));
+    }
+    if width.is_some_and(|value| value == 0) || height.is_some_and(|value| value == 0) {
+        bail!("{}", t!("settings.positive_number"));
+    }
+    Ok(())
+}
+
+fn quick_play_target_count(
+    server: Option<&String>,
+    world: Option<&String>,
+    realm: Option<&String>,
+) -> usize {
+    [server, world, realm].into_iter().flatten().count()
+}
+
+pub fn validate_download_config(config: &LauncherConfig) -> Result<()> {
+    if config.download_parallelism == 0 {
+        bail!("{}", t!("settings.download_parallelism_min"));
+    }
+    if config.download_connect_timeout_secs == 0 || config.download_read_timeout_secs == 0 {
+        bail!("{}", t!("settings.download_timeout_positive"));
+    }
+    if config.download_retry_attempts == 0 {
+        bail!("{}", t!("settings.download_retry_attempts_min"));
+    }
+    if config.download_retry_initial_backoff_ms > config.download_retry_max_backoff_ms {
+        bail!("{}", t!("settings.download_backoff_order"));
+    }
+    if let Some(proxy) = &config.proxy_url {
+        reqwest::Proxy::all(proxy).with_context(|| t!("settings.invalid_proxy").into_owned())?;
+    }
+    Ok(())
 }
 
 pub fn config_path(storage_root: &Path) -> PathBuf {
@@ -126,15 +261,45 @@ pub fn validate_custom_runtime(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn build_launcher(config: &LauncherConfig) -> Result<Launcher> {
+    validate_launch_config(config)?;
+    validate_download_config(config)?;
     let mut providers = default_providers();
     if !config.custom_runtime_paths.is_empty() {
         let custom = CustomProvider::new(config.custom_runtime_paths.clone())
             .context("invalid custom runtime path in configuration")?;
         providers.push(Arc::new(custom));
     }
+    let parallelism = config.download_parallelism;
+    let downloader_config = ElementalDownloaderConfig {
+        max_concurrent_downloads: parallelism,
+        default_session_parallelism: parallelism,
+        session_queue_capacity: parallelism.saturating_mul(32).max(128),
+        connect_timeout: Duration::from_secs(config.download_connect_timeout_secs),
+        read_timeout: Duration::from_secs(config.download_read_timeout_secs),
+        ..ElementalDownloaderConfig::default()
+    };
+    let mut http_client_config = HttpClientConfig::new()
+        .connect_timeout(Some(Duration::from_secs(
+            config.download_connect_timeout_secs,
+        )))
+        .read_timeout(Some(Duration::from_secs(config.download_read_timeout_secs)));
+    if let Some(proxy) = &config.proxy_url {
+        http_client_config = http_client_config.proxy(
+            reqwest::Proxy::all(proxy)
+                .with_context(|| t!("settings.invalid_proxy").into_owned())?,
+        );
+    }
+    let http_client = SwappableClient::new(http_client_config)?;
+    let downloader = ElementalDownloader::builder()
+        .config(downloader_config)
+        .http_client(http_client.clone())
+        .build()
+        .context("failed to build downloader")?;
 
     Ok(Launcher::builder()
         .storage_root(config.storage_root.clone())
+        .http_client(http_client)
+        .downloader(downloader)
         .runtime_providers(providers)
         .build())
 }
@@ -174,9 +339,27 @@ pub async fn load_instance_config(
     let content = tokio::fs::read_to_string(&path)
         .await
         .with_context(|| format!("failed to read instance config: {}", path.display()))?;
-    let config = toml::from_str(&content)
+    parse_instance_config(&content, &path).map(Some)
+}
+
+pub fn load_instance_config_sync(
+    storage_root: &Path,
+    instance_name: &str,
+) -> Result<Option<InstanceConfig>> {
+    let root = instance_root(storage_root, instance_name)?;
+    let path = config_path(&root);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read instance config: {}", path.display()))?;
+    parse_instance_config(&content, &path).map(Some)
+}
+
+fn parse_instance_config(content: &str, path: &Path) -> Result<InstanceConfig> {
+    let config = toml::from_str(content)
         .with_context(|| format!("failed to parse instance config: {}", path.display()))?;
-    Ok(Some(config))
+    Ok(config)
 }
 
 async fn save_config(config: &LauncherConfig) -> Result<()> {
@@ -218,7 +401,7 @@ async fn write_config(storage_root: &Path, config: &LauncherConfig) -> Result<()
         .with_context(|| format!("failed to write config: {}", path.display()))
 }
 
-fn instance_root(storage_root: &Path, instance_name: &str) -> Result<PathBuf> {
+pub fn instance_root(storage_root: &Path, instance_name: &str) -> Result<PathBuf> {
     if instance_name.is_empty()
         || instance_name == "."
         || instance_name == ".."

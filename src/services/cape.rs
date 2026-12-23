@@ -6,10 +6,8 @@ use std::{
 use anyhow::Error;
 use elemental::{
     core::auth::{
-        accounts::AccountId,
-        authorizers::microsoft::MICROSOFT_AUTHORIZER_ID,
-        credential::CredentialKind,
-        texture::TextureType,
+        accounts::AccountId, authorizers::microsoft::MICROSOFT_AUTHORIZER_ID,
+        credential::CredentialKind, texture::TextureType,
     },
     launcher::{AccountStore, CapeEntry, CapeId, CapeStore, SelectedCape},
 };

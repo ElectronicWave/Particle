@@ -14,8 +14,11 @@ use ratatui::{
 
 pub(super) fn render(session: &InstallSession, frame: &mut Frame, area: Rect, theme: Theme) {
     match &session.phase {
-        InstallPhase::Preparing => render_progress(frame, area, session, theme),
+        InstallPhase::Preparing | InstallPhase::Cancelling => {
+            render_progress(frame, area, session, theme)
+        }
         InstallPhase::Done => render_done(frame, area, &session.instance_name, theme),
+        InstallPhase::Cancelled => render_cancelled(frame, area, theme),
         InstallPhase::Failed(error) => render_failed(frame, area, error, theme),
     }
 }
@@ -36,17 +39,35 @@ fn render_done(frame: &mut Frame, area: Rect, instance_name: &str, theme: Theme)
 }
 
 fn render_failed(frame: &mut Frame, area: Rect, error: &str, theme: Theme) {
-    let lines = vec![
+    let mut lines = vec![
         Line::styled(
             t!("downloads.failed"),
             Style::new().fg(theme.danger).add_modifier(Modifier::BOLD),
         ),
         Line::raw(""),
-        Line::raw(error.to_owned()),
-        Line::raw(""),
-        Line::styled(t!("downloads.dismiss"), Style::new().fg(theme.text_dim)),
     ];
+    lines.extend(error.lines().map(|line| Line::raw(line.to_owned())));
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        t!("downloads.dismiss"),
+        Style::new().fg(theme.text_dim),
+    ));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+}
+
+fn render_cancelled(frame: &mut Frame, area: Rect, theme: Theme) {
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::styled(
+                t!("downloads.status_cancelled"),
+                Style::new().fg(theme.warning).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(""),
+            Line::styled(t!("downloads.dismiss"), Style::new().fg(theme.text_dim)),
+        ])
+        .wrap(Wrap { trim: true }),
+        area,
+    );
 }
 
 fn render_progress(frame: &mut Frame, area: Rect, session: &InstallSession, theme: Theme) {
@@ -103,10 +124,14 @@ fn render_progress(frame: &mut Frame, area: Rect, session: &InstallSession, them
     }
 
     frame.render_widget(Paragraph::new(stats), stats_area);
-    frame.render_widget(
-        Paragraph::new(active_tasks(progress)).wrap(Wrap { trim: true }),
-        tasks_area,
-    );
+    let mut tasks = active_tasks(progress);
+    tasks.push('\n');
+    if session.phase.is_active() {
+        tasks.push_str(&t!("downloads.cancel_hint"));
+    } else {
+        tasks.push_str(&t!("downloads.status_cancelling"));
+    }
+    frame.render_widget(Paragraph::new(tasks).wrap(Wrap { trim: true }), tasks_area);
 }
 
 pub(super) fn progress_ratio(progress: &DownloadProgress) -> f64 {
