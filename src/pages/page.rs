@@ -175,7 +175,7 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
         let theme = ctx.ui().theme();
         let [sidebar_area, _gutter, content_area] = Layout::horizontal([
             Constraint::Length(sidebar_width()),
-            Constraint::Length(1),
+            Constraint::Length(2),
             Constraint::Fill(1),
         ])
         .areas(area);

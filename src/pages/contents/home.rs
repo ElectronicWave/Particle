@@ -3,7 +3,7 @@ use ratail::{InputEvent, KeyChord, KeyHint, Page, PageEvent};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
@@ -36,34 +36,38 @@ impl Page<Services, ShellRoute> for HomeContent {
         let account = account_label(ctx);
         let instances = instance_count(ctx);
 
-        let lines = vec![
-            Line::styled(
-                t!("app.name"),
-                Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(t!("app.tagline"), Style::new().fg(theme.text_dim)),
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled(label("home.account"), Style::new().fg(theme.text_dim)),
-                Span::raw(account),
-            ]),
-            Line::from(vec![
-                Span::styled(label("home.instances"), Style::new().fg(theme.text_dim)),
-                Span::raw(t!("home.installed", count = instances)),
-            ]),
-            Line::from(vec![
-                Span::styled(label("home.storage_root"), Style::new().fg(theme.text_dim)),
-                Span::raw(simplified_path(&config.storage_root).display().to_string()),
-            ]),
-            Line::from(vec![
-                Span::styled(label("home.java"), Style::new().fg(theme.text_dim)),
-                Span::raw(java_label(&config)),
-            ]),
-            Line::raw(""),
-            Line::styled(t!("home.description"), Style::new().fg(theme.text_dim)),
-        ];
+        let [header_area, summary_area] =
+            Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
 
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::styled(
+                    t!("app.name"),
+                    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+                ),
+                Line::styled(
+                    "─".repeat(area.width as usize),
+                    Style::new().fg(theme.divider),
+                ),
+            ]),
+            header_area,
+        );
+
+        let rows = vec![
+            summary_row("home.account", account, theme),
+            summary_row(
+                "home.instances",
+                t!("home.installed", count = instances).into_owned(),
+                theme,
+            ),
+            summary_row(
+                "home.storage_root",
+                simplified_path(&config.storage_root).display().to_string(),
+                theme,
+            ),
+            summary_row("home.java", java_label(&config), theme),
+        ];
+        frame.render_widget(Paragraph::new(rows).wrap(Wrap { trim: true }), summary_area);
     }
 
     fn on_input(
@@ -87,11 +91,17 @@ impl Page<Services, ShellRoute> for HomeContent {
     }
 }
 
-fn label(key: &str) -> String {
+fn summary_row(key: &str, value: String, theme: crate::theme::Theme) -> Line<'static> {
     const WIDTH: usize = 13;
     let text = t!(key);
     let padding = WIDTH.saturating_sub(UnicodeWidthStr::width(text.as_ref()));
-    format!("{text}{}", " ".repeat(padding))
+    Line::from(vec![
+        Span::styled(
+            format!("{text}{}", " ".repeat(padding)),
+            Style::new().fg(theme.text_dim),
+        ),
+        Span::raw(value),
+    ])
 }
 
 fn account_label(ctx: &Services) -> String {

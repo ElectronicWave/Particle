@@ -123,10 +123,6 @@ impl LauncherConfig {
             runtime_validation: self.runtime_validation.mode(),
         }
     }
-
-    pub fn config_path(&self) -> PathBuf {
-        config_path(&self.storage_root)
-    }
 }
 
 /// Per-instance settings loaded from `<storage_root>/versions/<name>/.elemental/particle.toml`.

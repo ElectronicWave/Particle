@@ -146,11 +146,5 @@ fn default_status(ctx: &Services, theme: Theme) -> Line<'static> {
         );
     }
 
-    Line::styled(
-        t!(
-            "settings.saved",
-            path = ctx.config().snapshot().config_path().display().to_string()
-        ),
-        Style::new().fg(theme.text_dim),
-    )
+    Line::styled(t!("settings.saved"), Style::new().fg(theme.text_dim))
 }
