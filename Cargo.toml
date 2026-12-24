@@ -34,7 +34,7 @@ process-wrap = { version = "10.0.1", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_System_Threading"] }
+windows = { version = "0.101", features = ["Win32_System_Threading"] }
 
 [profile.release]
 codegen-units = 1           # reduces binary size by ~2%
