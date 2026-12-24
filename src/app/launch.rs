@@ -13,7 +13,7 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap};
 use ratail::Redraw;
 use serde::{Deserialize, Serialize};
 
-use crate::app::logs;
+use crate::app::{config::simplified_path, logs};
 use crate::services::InstanceLease;
 
 #[cfg(windows)]
@@ -309,10 +309,11 @@ impl LaunchSession {
         #[cfg(unix)]
         process.wrap(ProcessSession);
 
+        let program = command.program();
         process.spawn().with_context(|| {
             format!(
                 "failed to spawn {} for instance",
-                command.program().display()
+                simplified_path(&program).display()
             )
         })
     }
@@ -374,9 +375,10 @@ fn write_header(
     writeln!(file, "instance: {instance_name}")?;
     let started_at = logs::format_timestamp(started_at)?;
     writeln!(file, "started_at: {started_at}")?;
-    writeln!(file, "program: {}", command.program().display())?;
+    let program = command.program();
+    writeln!(file, "program: {}", simplified_path(&program).display())?;
     if let Some(cwd) = &command.cwd {
-        writeln!(file, "cwd: {}", cwd.display())?;
+        writeln!(file, "cwd: {}", simplified_path(cwd).display())?;
     }
     writeln!(file, "main_class: {}", command.main_class)?;
     writeln!(file, "jvm_arguments: {}", command.jvm_arguments.join(" "))?;

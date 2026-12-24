@@ -7,7 +7,6 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use quick_xml::{
     XmlVersion,
     escape::{resolve_predefined_entity, unescape},
@@ -18,7 +17,6 @@ use quick_xml::{
 const LOG_RETENTION: usize = 10;
 const FILE_TIME_FORMAT: &str = "%Y-%m-%d_%H-%M-%S-%3f";
 const DISPLAY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
-const LOG_COMPONENT_ENCODE_SET: AsciiSet = NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.');
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogFile {
@@ -76,7 +74,7 @@ pub fn log_directory(storage_root: &Path, instance_name: &str) -> PathBuf {
     storage_root
         .join("logs")
         .join("particle")
-        .join(sanitize_component(instance_name))
+        .join(instance_name)
 }
 
 pub fn list_logs(storage_root: &Path, instance_name: &str) -> Result<Vec<LogFile>> {
@@ -849,13 +847,4 @@ fn align_truncated_tail(bytes: &[u8]) -> usize {
         cursor = end + 1;
     }
     first_close.unwrap_or(start)
-}
-
-fn sanitize_component(value: &str) -> String {
-    let sanitized = utf8_percent_encode(value, &LOG_COMPONENT_ENCODE_SET).to_string();
-    if sanitized.is_empty() {
-        "instance".to_owned()
-    } else {
-        sanitized
-    }
 }

@@ -10,6 +10,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::config::simplified_path;
 use crate::pages::route::ShellRoute;
 use crate::services::Services;
 
@@ -52,7 +53,7 @@ impl Page<Services, ShellRoute> for HomeContent {
             ]),
             Line::from(vec![
                 Span::styled(label("home.storage_root"), Style::new().fg(theme.text_dim)),
-                Span::raw(config.storage_root.display().to_string()),
+                Span::raw(simplified_path(&config.storage_root).display().to_string()),
             ]),
             Line::from(vec![
                 Span::styled(label("home.java"), Style::new().fg(theme.text_dim)),
@@ -120,7 +121,7 @@ fn instance_count(ctx: &Services) -> usize {
 
 fn java_label(config: &crate::app::config::LauncherConfig) -> String {
     if let Some(path) = &config.java_runtime_path {
-        return path.display().to_string();
+        return simplified_path(path).display().to_string();
     }
 
     t!("common.automatic").into_owned()

@@ -14,7 +14,13 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
-use crate::{app::config::load_instance_config_sync, drivers, services::Services, t, theme::Theme};
+use crate::{
+    app::config::{load_instance_config_sync, simplified_path},
+    drivers,
+    services::Services,
+    t,
+    theme::Theme,
+};
 
 pub(super) struct InstanceDetailsModal {
     instance: Instance,
@@ -36,14 +42,14 @@ impl InstanceDetailsModal {
                 .as_ref()
                 .and_then(|config| config.runtime.path.as_ref())
             {
-                Some(path) => path.display().to_string(),
+                Some(path) => simplified_path(path).display().to_string(),
                 None => match instance_config
                     .as_ref()
                     .and_then(|config| config.runtime.java_major_version)
                 {
                     Some(major) => t!("common.java_version", major = major).into_owned(),
                     None => match &config.java_runtime_path {
-                        Some(path) => path.display().to_string(),
+                        Some(path) => simplified_path(path).display().to_string(),
                         None => t!("common.automatic").into_owned(),
                     },
                 },

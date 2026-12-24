@@ -256,8 +256,23 @@ pub fn config_path(storage_root: &Path) -> PathBuf {
 pub fn validate_custom_runtime(path: &Path) -> Result<PathBuf> {
     CustomProvider::new(vec![path.to_path_buf()])
         .with_context(|| format!("invalid runtime path: {}", path.display()))?;
-    path.canonicalize()
-        .with_context(|| format!("could not canonicalize runtime path: {}", path.display()))
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("could not canonicalize runtime path: {}", path.display()))?;
+    Ok(simplified_path(&canonical).to_path_buf())
+}
+
+/// Removes the Windows verbatim prefix when the simplified path is safe to use.
+pub fn simplified_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str()
+        && let Some(stripped) = text.strip_prefix(r"\\?\")
+        && stripped.as_bytes().get(1) == Some(&b':')
+        && stripped.encode_utf16().count() < 260
+    {
+        return Path::new(stripped);
+    }
+    path
 }
 
 pub fn build_launcher(config: &LauncherConfig) -> Result<Launcher> {
@@ -316,14 +331,28 @@ pub async fn load() -> Result<(ConfigStore, LauncherConfig)> {
     let default_root = PathBuf::from(DEFAULT_STORAGE_ROOT);
     let seed = read_config(&default_root).await?.unwrap_or_default();
 
-    let config = if seed.storage_root == default_root {
+    let mut config = if seed.storage_root == default_root {
         seed
     } else {
         read_config(&seed.storage_root).await?.unwrap_or(seed)
     };
+    simplify_config_paths(&mut config);
 
     save_config(&config).await?;
     Ok((ConfigStore, config))
+}
+
+fn simplify_config_paths(config: &mut LauncherConfig) {
+    config.storage_root = simplified_path(&config.storage_root).to_path_buf();
+    config.java_runtime_path = config
+        .java_runtime_path
+        .as_deref()
+        .map(|path| simplified_path(path).to_path_buf());
+    config.custom_runtime_paths = config
+        .custom_runtime_paths
+        .iter()
+        .map(|path| simplified_path(path).to_path_buf())
+        .collect();
 }
 
 pub async fn load_instance_config(

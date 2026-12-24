@@ -17,7 +17,7 @@ use elemental::{
 use ratail::{Redraw, Snapshot, Task};
 
 use crate::app::config::{
-    InstanceLaunchConfig, load_instance_config, validate_instance_launch_config,
+    InstanceLaunchConfig, load_instance_config, simplified_path, validate_instance_launch_config,
     validate_launch_config,
 };
 use crate::app::launch::{
@@ -268,7 +268,8 @@ impl LaunchService {
             let command = scope
                 .build_launch_command(&prepared, &credential, &options)
                 .await?;
-            let executable = command.program();
+            let program = command.program();
+            let executable = simplified_path(&program).to_path_buf();
             let session = LaunchSession::create(&config.storage_root, &instance_name, &command)?;
             let report = LaunchReport {
                 instance_name: instance_name.clone(),

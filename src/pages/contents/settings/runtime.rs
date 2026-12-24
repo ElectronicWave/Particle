@@ -14,7 +14,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::app::config::{LauncherConfig, validate_custom_runtime};
+use crate::app::config::{LauncherConfig, simplified_path, validate_custom_runtime};
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
@@ -287,12 +287,14 @@ impl SettingsPane for RuntimePane {
         match view.data {
             Some(runtimes) => match current_choice(&ctx.config().snapshot()) {
                 RuntimeChoice::Path(path)
-                    if runtimes.iter().any(|runtime| runtime.path() == path) =>
+                    if runtimes
+                        .iter()
+                        .any(|runtime| same_path(runtime.path(), &path)) =>
                 {
                     Some(Line::styled(
                         t!(
                             "settings.runtime_selected_path",
-                            path = path.display().to_string()
+                            path = simplified_path(&path).display().to_string()
                         ),
                         Style::new().fg(theme.text_dim),
                     ))
@@ -300,7 +302,7 @@ impl SettingsPane for RuntimePane {
                 RuntimeChoice::Path(path) => Some(Line::styled(
                     t!(
                         "settings.runtime_pinned_missing",
-                        path = path.display().to_string()
+                        path = simplified_path(&path).display().to_string()
                     ),
                     Style::new().fg(theme.danger),
                 )),
@@ -489,7 +491,7 @@ fn runtime_cycle_choices(
 ) -> Vec<RuntimeChoice> {
     let mut choices = vec![RuntimeChoice::Auto];
     for runtime in runtimes {
-        let choice = RuntimeChoice::Path(runtime.path().to_path_buf());
+        let choice = RuntimeChoice::Path(simplified_path(runtime.path()).to_path_buf());
         if !choices.contains(&choice) {
             choices.push(choice);
         }
@@ -511,11 +513,15 @@ fn choice_label(choice: &RuntimeChoice, runtimes: &[Distribution]) -> String {
         RuntimeChoice::Auto => t!("settings.runtime_auto").into_owned(),
         RuntimeChoice::Path(path) => runtimes
             .iter()
-            .find(|runtime| runtime.path() == path)
+            .find(|runtime| same_path(runtime.path(), path))
             .map(runtime_label)
-            .unwrap_or_else(|| path.display().to_string()),
+            .unwrap_or_else(|| simplified_path(path).display().to_string()),
         RuntimeChoice::Add => t!("settings.add_runtime").into_owned(),
     }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    simplified_path(left) == simplified_path(right)
 }
 
 fn runtime_label(runtime: &Distribution) -> String {

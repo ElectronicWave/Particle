@@ -9,7 +9,7 @@ use elemental::{
 };
 use ratail::{Redraw, Snapshot, Task};
 
-use crate::app::config::{LauncherConfig, load_instance_config};
+use crate::app::config::{LauncherConfig, load_instance_config, simplified_path};
 
 use super::config::ConfigService;
 
@@ -83,8 +83,10 @@ async fn resolve_runtime(path: PathBuf) -> Result<Distribution, Error> {
     let path = path.canonicalize()?;
     let provider = new_custom_provider(vec![path.clone()])?;
     let distributions = Distribution::from_providers::<Vec<_>>(vec![Arc::new(provider)]).await;
-    distributions
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow!("could not detect a Java runtime at {}", path.display()))
+    distributions.into_iter().next().ok_or_else(|| {
+        anyhow!(
+            "could not detect a Java runtime at {}",
+            simplified_path(&path).display()
+        )
+    })
 }
