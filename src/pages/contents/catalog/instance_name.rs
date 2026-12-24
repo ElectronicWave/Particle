@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
 use super::filter::VersionFilter;
@@ -149,7 +149,7 @@ impl Page<Services, CatalogRoute> for InstanceNamePage {
 }
 
 fn render_body(input: &str, frame: &mut Frame, area: Rect, theme: Theme) {
-    let [label_area, input_area, help_area] = Layout::vertical([
+    let [_top_gap, input_area, _rest] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -158,26 +158,11 @@ fn render_body(input: &str, frame: &mut Frame, area: Rect, theme: Theme) {
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(t!("catalog.instance_name"), Style::new().fg(theme.accent)),
-            Span::styled(
-                format!("  {}", t!("catalog.instance_name_hint")),
-                Style::new().fg(theme.text_dim),
-            ),
-        ])),
-        label_area,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+            Span::styled("› ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
             Span::raw(input.to_owned()),
-            Span::styled("_", Style::new().add_modifier(Modifier::BOLD)),
+            Span::styled("█", Style::new().fg(theme.accent)),
         ])),
         input_area,
-    );
-    frame.render_widget(
-        Paragraph::new(t!("catalog.instance_name_help"))
-            .style(Style::new().fg(theme.text_dim))
-            .wrap(Wrap { trim: true }),
-        help_area,
     );
 }
 

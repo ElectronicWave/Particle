@@ -37,7 +37,7 @@ impl Router<Services, ShellRoute> for ShellRouter {
         ctx: &Services,
     ) -> Box<dyn Page<Services, ShellRoute>> {
         match route {
-            ShellRoute::Home => shell(HomeContent),
+            ShellRoute::Home => shell(HomeContent::default()),
             ShellRoute::Instances => shell(ModalPage::new(InstancesContent::default())),
             ShellRoute::Catalog => shell(CatalogContent::new(ctx)),
             ShellRoute::Downloads => shell(DownloadsContent::default()),

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -20,9 +21,7 @@ use crate::app::config::{
     InstanceLaunchConfig, load_instance_config, simplified_path, validate_instance_launch_config,
     validate_launch_config,
 };
-use crate::app::launch::{
-    self, LaunchHistoryEntry, LaunchSession, LaunchState, LaunchTracker, ProcessCompletion,
-};
+use crate::app::launch::{self, LaunchSession, LaunchState, LaunchTracker, ProcessCompletion};
 use crate::app::logs::{self, LogFile};
 
 use super::activity::{ActivityConflict, InstanceActivity};
@@ -68,12 +67,9 @@ impl LaunchService {
         capes: Arc<CapeStore>,
         redraw: Redraw,
         activity: InstanceActivity,
-    ) -> Self {
-        let (history, history_error) = match launch::load_history(&config.snapshot().storage_root) {
-            Ok(history) => (history, None),
-            Err(error) => (Vec::new(), Some(format!("{error:#}"))),
-        };
-        Self {
+    ) -> Result<Self> {
+        let last_launches = logs::latest_launches(&config.snapshot().storage_root)?;
+        Ok(Self {
             accounts,
             launcher,
             config,
@@ -83,13 +79,12 @@ impl LaunchService {
             tracker: Arc::new(LaunchTracker {
                 state: Mutex::new(LaunchState {
                     completion: None,
-                    history_error,
-                    history,
+                    last_launches,
                 }),
             }),
             activity,
             redraw,
-        }
+        })
     }
 
     pub fn tracker_handle(&self) -> Arc<LaunchTracker> {
@@ -109,21 +104,12 @@ impl LaunchService {
             .clone()
     }
 
-    pub fn history_error(&self) -> Option<String> {
+    pub fn last_launches(&self) -> HashMap<String, SystemTime> {
         self.tracker
             .state
             .lock()
             .expect("launch state lock poisoned")
-            .history_error
-            .clone()
-    }
-
-    pub fn history(&self) -> Vec<LaunchHistoryEntry> {
-        self.tracker
-            .state
-            .lock()
-            .expect("launch state lock poisoned")
-            .history
+            .last_launches
             .clone()
     }
 
@@ -135,19 +121,13 @@ impl LaunchService {
         self.activity.has_launching() || self.launch.is_running()
     }
 
-    pub fn reload_history(&self) {
-        let (history, history_error) =
-            match launch::load_history(&self.config.snapshot().storage_root) {
-                Ok(history) => (history, None),
-                Err(error) => (Vec::new(), Some(format!("{error:#}"))),
-            };
+    pub fn replace_last_launches(&self, last_launches: HashMap<String, SystemTime>) {
         let mut state = self
             .tracker
             .state
             .lock()
             .expect("launch state lock poisoned");
-        state.history = history;
-        state.history_error = history_error;
+        state.last_launches = last_launches;
         state.completion = None;
     }
 
@@ -278,53 +258,21 @@ impl LaunchService {
                 log_path: session.log_path.clone(),
                 started_at: session.started_at,
             };
-            {
-                let mut state = tracker.state.lock().expect("launch state lock poisoned");
-                let record_error = launch::record_started(
-                    &config.storage_root,
-                    &mut state.history,
-                    &instance_name,
-                    &report.log_path,
-                    report.started_at,
-                )
-                .err()
-                .map(|error| format!("{error:#}"));
-                state.history_error = record_error;
-            }
             let child = match session.spawn(&command) {
                 Ok(child) => child,
-                Err(error) => {
-                    let duration_millis = SystemTime::now()
-                        .duration_since(session.started_at)
-                        .unwrap_or_default()
-                        .as_millis();
-                    let mut state = tracker.state.lock().expect("launch state lock poisoned");
-                    let history_error = launch::record_finished(
-                        &config.storage_root,
-                        &mut state.history,
-                        &session.log_path,
-                        format!("spawn failed: {error}"),
-                        duration_millis,
-                    )
-                    .err()
-                    .map(|history_error| format!("{history_error:#}"));
-                    state.history_error = history_error;
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             };
             let report = LaunchReport {
                 pid: child.id(),
                 ..report
             };
-            launch::supervise(
-                child,
-                session,
-                redraw,
-                offline_server,
-                tracker,
-                config.storage_root.clone(),
-                lease,
-            );
+            tracker
+                .state
+                .lock()
+                .expect("launch state lock poisoned")
+                .last_launches
+                .insert(instance_name.clone(), report.started_at);
+            launch::supervise(child, session, redraw, offline_server, tracker, lease);
 
             Ok(LaunchOutcome::Started(report))
         })

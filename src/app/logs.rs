@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -6,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
+use jiff::{Timestamp, tz::TimeZone};
 use quick_xml::{
     XmlVersion,
     escape::{resolve_predefined_entity, unescape},
@@ -83,11 +84,63 @@ pub fn list_logs(storage_root: &Path, instance_name: &str) -> Result<Vec<LogFile
     entries.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
     Ok(entries
         .into_iter()
-        .map(|(path, started_at)| LogFile {
-            path,
-            display_time: started_at.strftime(DISPLAY_TIME_FORMAT).to_string(),
+        .map(|(path, started_at)| {
+            let timestamp =
+                Timestamp::try_from(started_at).context("failed to convert launch log time")?;
+            let display_time = timestamp
+                .to_zoned_datetime(TimeZone::system())
+                .strftime(DISPLAY_TIME_FORMAT)
+                .to_string();
+            Ok(LogFile { path, display_time })
         })
-        .collect())
+        .collect::<Result<Vec<_>>>()?)
+}
+
+pub fn latest_launches(storage_root: &Path) -> Result<HashMap<String, SystemTime>> {
+    let root = storage_root.join("logs").join("particle");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HashMap::new());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("failed to list instance launch logs: {}", root.display())
+            });
+        }
+    };
+    let mut latest = HashMap::new();
+    for entry in entries {
+        let entry = entry.with_context(|| {
+            format!(
+                "failed to read instance launch log entry in {}",
+                root.display()
+            )
+        })?;
+        let file_type = entry.file_type().with_context(|| {
+            format!(
+                "failed to inspect instance launch log entry: {}",
+                entry.path().display()
+            )
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let instance_name = entry.file_name().into_string().map_err(|name| {
+            anyhow!(
+                "instance launch log directory name is not valid UTF-8: {:?}",
+                name
+            )
+        })?;
+        let started_at = collect_log_files(&entry.path())?
+            .into_iter()
+            .map(|(_, started_at)| started_at)
+            .max();
+        if let Some(started_at) = started_at {
+            latest.insert(instance_name, started_at);
+        }
+    }
+    Ok(latest)
 }
 
 pub fn create_log_file(
@@ -719,7 +772,7 @@ impl EventAttributes {
     }
 }
 
-fn collect_log_files(root: &Path) -> Result<Vec<(PathBuf, DateTime)>> {
+fn collect_log_files(root: &Path) -> Result<Vec<(PathBuf, SystemTime)>> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -740,10 +793,7 @@ fn collect_log_files(root: &Path) -> Result<Vec<(PathBuf, DateTime)>> {
             .with_context(|| format!("failed to inspect launch log: {}", path.display()))?
             .modified()
             .with_context(|| format!("failed to read launch log time: {}", path.display()))?;
-        let timestamp =
-            Timestamp::try_from(modified).context("failed to convert launch log time")?;
-        let time = timestamp.to_zoned_datetime(TimeZone::system()).datetime();
-        logs.push((path, time));
+        logs.push((path, modified));
     }
     Ok(logs)
 }

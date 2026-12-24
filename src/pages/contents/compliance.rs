@@ -1,6 +1,6 @@
 use crate::{
     app::shell::open_url,
-    pages::route::{Route, ShellRoute},
+    pages::route::{OnboardingRoute, Route, ShellRoute},
     services::Services,
     t,
     theme::Theme,
@@ -20,56 +20,52 @@ const EULA_URL: &str = "https://www.minecraft.net/en-us/eula";
 const AUTHLIB_INJECTOR_URL: &str = "https://github.com/yushijinhun/authlib-injector";
 const ELEMENTAL_URL: &str = "https://github.com/ElectronicWave/Elemental";
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum Section {
-    Eula,
-    ThirdParty,
-}
+const SPLIT_MIN_WIDTH: u16 = 72;
+const LEFT_COLUMN_WIDTH: u16 = 26;
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
-enum Focus {
+enum Section {
     #[default]
     Eula,
     ThirdParty,
-    Start,
 }
 
-impl Focus {
-    const fn row(section: Section) -> Self {
-        match section {
-            Section::Eula => Self::Eula,
-            Section::ThirdParty => Self::ThirdParty,
+impl Section {
+    const ALL: [Self; 2] = [Self::Eula, Self::ThirdParty];
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Eula => Self::ThirdParty,
+            Self::ThirdParty => Self::Eula,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum DetailAction {
+enum DetailItem {
     Link(usize),
-    Back,
-    Decline,
     Agree,
+    Decline,
 }
 
-const EULA_ACTIONS: [DetailAction; 4] = [
-    DetailAction::Link(0),
-    DetailAction::Back,
-    DetailAction::Decline,
-    DetailAction::Agree,
-];
-const THIRD_PARTY_ACTIONS: [DetailAction; 5] = [
-    DetailAction::Link(0),
-    DetailAction::Link(1),
-    DetailAction::Back,
-    DetailAction::Decline,
-    DetailAction::Agree,
-];
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum FooterAction {
+    Back,
+    Start,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Focus {
+    List,
+    Detail(DetailItem),
+    Footer(FooterAction),
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Target {
-    Row(Section),
-    Start,
-    Detail(DetailAction),
+    Section(Section),
+    Detail(DetailItem),
+    Footer(FooterAction),
 }
 
 struct Component {
@@ -80,9 +76,8 @@ struct Component {
 
 #[derive(Debug)]
 pub struct ComplianceContent {
-    selected: Focus,
-    detail: Option<Section>,
-    detail_focus: DetailAction,
+    section: Section,
+    focus: Focus,
     eula_checked: bool,
     third_party_checked: bool,
     hits: HitMap<Target>,
@@ -92,9 +87,8 @@ pub struct ComplianceContent {
 impl Default for ComplianceContent {
     fn default() -> Self {
         Self {
-            selected: Focus::Eula,
-            detail: None,
-            detail_focus: DetailAction::Link(0),
+            section: Section::Eula,
+            focus: Focus::List,
             eula_checked: false,
             third_party_checked: false,
             hits: HitMap::new(),
@@ -108,12 +102,20 @@ impl Page<Services> for ComplianceContent {
         let config = ctx.config().snapshot();
         self.eula_checked = config.eula_accepted;
         self.third_party_checked = config.third_party_acknowledged;
+        self.section = self.first_unchecked().unwrap_or(Section::Eula);
+        self.focus = if self.ready() {
+            Focus::Footer(FooterAction::Start)
+        } else {
+            Focus::List
+        };
     }
 
     fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
         if let InputEvent::Mouse(mouse) = input {
             if matches!(mouse.kind, MouseKind::ScrollUp | MouseKind::ScrollDown) {
-                self.move_focus(mouse.kind == MouseKind::ScrollDown);
+                self.section = self.section.other();
+                self.focus = Focus::List;
+                self.error = None;
                 return PageEvent::Handled;
             }
             let Some(target) = self.hits.hit_mouse_copied(mouse).map(|hit| hit.id) else {
@@ -135,81 +137,53 @@ impl Page<Services> for ComplianceContent {
             return PageEvent::Ignored;
         }
 
-        if self.detail.is_some() {
-            return match key.code {
-                KeyCode::Up => {
-                    self.move_focus(false);
-                    PageEvent::Handled
-                }
-                KeyCode::Down => {
-                    self.move_focus(true);
-                    PageEvent::Handled
-                }
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    self.activate(ctx, Target::Detail(self.detail_focus))
-                }
-                KeyCode::Esc => {
-                    self.close_detail();
-                    PageEvent::Handled
-                }
-                _ => PageEvent::Ignored,
-            };
-        }
-
-        match key.code {
-            KeyCode::Up => {
-                self.move_focus(false);
-                PageEvent::Handled
-            }
-            KeyCode::Down => {
-                self.move_focus(true);
-                PageEvent::Handled
-            }
-            KeyCode::Enter | KeyCode::Char(' ') => match self.selected {
-                Focus::Eula => {
-                    self.open_detail(Section::Eula);
-                    PageEvent::Handled
-                }
-                Focus::ThirdParty => {
-                    self.open_detail(Section::ThirdParty);
-                    PageEvent::Handled
-                }
-                Focus::Start => self.complete(ctx),
-            },
-            KeyCode::Esc | KeyCode::Char('q' | 'Q') => exit_launcher(),
-            _ => PageEvent::Ignored,
+        match self.focus {
+            Focus::List => self.on_list_key(key.code),
+            Focus::Detail(item) => self.on_detail_key(ctx, item, key.code),
+            Focus::Footer(action) => self.on_footer_key(ctx, action, key.code),
         }
     }
 
     fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
-        let mut hints = vec![KeyHint::label("↑/↓", t!("compliance.navigate"))];
-        if self.detail.is_some() {
-            let enter = match self.detail_focus {
-                DetailAction::Link(_) => t!("common.open"),
-                DetailAction::Back => t!("common.back"),
-                DetailAction::Decline => t!("compliance.decline"),
-                DetailAction::Agree => t!("compliance.agree"),
-            };
-            hints.push(KeyHint::new(KeyChord::plain(KeyCode::Enter), enter));
-            hints.push(KeyHint::new(
-                KeyChord::plain(KeyCode::Esc),
-                t!("common.back"),
-            ));
-        } else {
-            hints.push(KeyHint::new(
-                KeyChord::plain(KeyCode::Enter),
-                if self.selected == Focus::Start {
-                    t!("compliance.finish_action")
+        match self.focus {
+            Focus::List => vec![
+                KeyHint::label("↑/↓", t!("compliance.navigate")),
+                KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.focus")),
+                KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("compliance.review")),
+                KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.back")),
+                KeyHint::new(KeyChord::char('q'), t!("compliance.exit")),
+            ],
+            Focus::Detail(item) => {
+                let enter = match item {
+                    DetailItem::Link(_) => t!("common.open"),
+                    DetailItem::Agree => t!("compliance.agree"),
+                    DetailItem::Decline => t!("compliance.decline"),
+                };
+                let nav = if self.section_checked(self.section) {
+                    "↑/↓"
                 } else {
-                    t!("compliance.review")
-                },
-            ));
-            hints.push(KeyHint::new(
-                KeyChord::plain(KeyCode::Esc),
-                t!("compliance.exit"),
-            ));
+                    "↑/↓/←/→"
+                };
+                vec![
+                    KeyHint::label(nav, t!("compliance.navigate")),
+                    KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.focus")),
+                    KeyHint::new(KeyChord::plain(KeyCode::Enter), enter),
+                    KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
+                ]
+            }
+            Focus::Footer(action) => {
+                let enter = match action {
+                    FooterAction::Back => t!("common.back"),
+                    FooterAction::Start => t!("compliance.finish_action"),
+                };
+                vec![
+                    KeyHint::label("←/→", t!("compliance.navigate")),
+                    KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.focus")),
+                    KeyHint::new(KeyChord::plain(KeyCode::Enter), enter),
+                    KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.back")),
+                ]
+            }
         }
-        hints
     }
 
     fn render(&mut self, ctx: &Services, _route: &Route, frame: &mut Frame, area: Rect) {
@@ -234,113 +208,192 @@ impl Page<Services> for ComplianceContent {
             return;
         }
 
-        if let Some(section) = self.detail {
-            self.render_detail(frame, content, section, theme);
+        let [body_area, footer_divider, footer_area] = Layout::vertical([
+            Constraint::Fill(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(content);
+
+        if body_area.width >= SPLIT_MIN_WIDTH {
+            let [list_area, divider_area, detail_area] = Layout::horizontal([
+                Constraint::Length(LEFT_COLUMN_WIDTH),
+                Constraint::Length(3),
+                Constraint::Fill(1),
+            ])
+            .areas(body_area);
+            self.render_section_list(frame, list_area, theme);
+            render_vertical_divider(frame, divider_area, theme);
+            self.render_detail_pane(frame, detail_area, theme);
         } else {
-            self.render_overview(frame, content, theme);
+            let [list_area, divider_area, _gap, detail_area] = Layout::vertical([
+                Constraint::Length(Section::ALL.len() as u16),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(body_area);
+            self.render_section_list(frame, list_area, theme);
+            render_horizontal_divider(frame, divider_area, theme);
+            self.render_detail_pane(frame, detail_area, theme);
         }
+
+        render_horizontal_divider(frame, footer_divider, theme);
+        self.render_footer(frame, footer_area, theme);
     }
 }
 
 impl ComplianceContent {
-    fn render_overview(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
-        let [body_area, footer_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-        self.render_rows(frame, body_area, theme);
-        self.render_overview_footer(frame, footer_area, theme);
-    }
-
-    fn render_rows(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
-        if area.is_empty() {
-            return;
-        }
-        let row_width = 48.min(area.width);
-        let row_x = area
-            .x
-            .saturating_add(area.width.saturating_sub(row_width) / 2);
-        let rows_y = area.y.saturating_add(area.height.saturating_sub(3) / 2);
-        self.render_row(
-            frame,
-            Rect::new(row_x, rows_y, row_width, 1),
-            Section::Eula,
-            theme,
-        );
-        if rows_y.saturating_add(2) < area.bottom() {
-            self.render_row(
-                frame,
-                Rect::new(row_x, rows_y.saturating_add(2), row_width, 1),
-                Section::ThirdParty,
-                theme,
-            );
+    fn on_list_key(&mut self, code: KeyCode) -> PageEvent<Route> {
+        match code {
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k') => {
+                self.section = self.section.other();
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                self.focus = Focus::Detail(self.default_detail_item());
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::BackTab => {
+                self.focus = Focus::Footer(self.default_footer_action());
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Esc => back_to_language(),
+            KeyCode::Char('q' | 'Q') => exit_launcher(),
+            _ => PageEvent::Ignored,
         }
     }
 
-    fn render_row(&mut self, frame: &mut Frame, area: Rect, section: Section, theme: Theme) {
-        let selected = self.selected == Focus::row(section);
-        let checked = self.section_checked(section);
-        let label = match section {
-            Section::Eula => t!("compliance.minecraft"),
-            Section::ThirdParty => t!("compliance.third_party"),
-        };
-        let base_style = if selected {
-            theme.selection_style()
-        } else {
-            Style::new().fg(theme.text)
-        };
-        let checkbox_style = if selected {
-            theme.selection_style()
-        } else if checked {
-            Style::new().fg(theme.success)
-        } else {
-            Style::new().fg(theme.text_muted)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(checkbox(checked), checkbox_style),
-                Span::raw("  "),
-                Span::styled(label, base_style),
-            ]))
-            .style(if selected {
-                theme.selection_style()
+    fn on_detail_key(
+        &mut self,
+        ctx: &Services,
+        current: DetailItem,
+        code: KeyCode,
+    ) -> PageEvent<Route> {
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.step_detail(current, false);
+                PageEvent::Handled
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.step_detail(current, true);
+                PageEvent::Handled
+            }
+            KeyCode::Right | KeyCode::Char('l') if current == DetailItem::Agree => {
+                self.focus = Focus::Detail(DetailItem::Decline);
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Left | KeyCode::Char('h') if current == DetailItem::Decline => {
+                self.focus = Focus::Detail(DetailItem::Agree);
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc | KeyCode::BackTab => {
+                self.focus = Focus::List;
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Tab => {
+                self.focus = Focus::Footer(self.default_footer_action());
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate(ctx, Target::Detail(current)),
+            KeyCode::Char('q' | 'Q') => exit_launcher(),
+            _ => PageEvent::Ignored,
+        }
+    }
+
+    fn on_footer_key(
+        &mut self,
+        ctx: &Services,
+        current: FooterAction,
+        code: KeyCode,
+    ) -> PageEvent<Route> {
+        match code {
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.step_footer(current, false);
+                PageEvent::Handled
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.step_footer(current, true);
+                PageEvent::Handled
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                self.focus = Focus::Detail(self.default_detail_item());
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                self.focus = Focus::List;
+                self.error = None;
+                PageEvent::Handled
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate(ctx, Target::Footer(current)),
+            KeyCode::Esc => back_to_language(),
+            KeyCode::Char('q' | 'Q') => exit_launcher(),
+            _ => PageEvent::Ignored,
+        }
+    }
+
+    fn render_section_list(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+        let list_focused = self.focus == Focus::List;
+        for (index, section) in Section::ALL.into_iter().enumerate() {
+            let y = area.y.saturating_add(index as u16);
+            if y >= area.bottom() {
+                break;
+            }
+            let row = Rect::new(area.x, y, area.width, 1);
+            let selected = self.section == section;
+            let checked = self.section_checked(section);
+            let label = match section {
+                Section::Eula => t!("compliance.minecraft"),
+                Section::ThirdParty => t!("compliance.third_party"),
+            };
+
+            let marker = if selected { "▌ " } else { "  " };
+            let (row_style, marker_style, check_style, text_style) = if selected && list_focused {
+                let s = theme.selection_style();
+                (s, s, s, s)
+            } else if selected {
+                (
+                    Style::new(),
+                    Style::new().fg(theme.accent),
+                    Style::new().fg(if checked { theme.success } else { theme.accent }),
+                    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::new()
-            }),
-            area,
-        );
-        self.hits.register(area, Target::Row(section));
+                (
+                    Style::new(),
+                    Style::new(),
+                    Style::new().fg(if checked { theme.success } else { theme.text_dim }),
+                    Style::new().fg(theme.text_muted),
+                )
+            };
+
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(marker, marker_style),
+                    Span::styled(checkbox(checked), check_style),
+                    Span::styled(" ", row_style),
+                    Span::styled(label, text_style),
+                ]))
+                .style(row_style),
+                row,
+            );
+            self.hits.register(row, Target::Section(section));
+        }
     }
 
-    fn render_overview_footer(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+    fn render_detail_pane(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
         if area.is_empty() {
             return;
         }
-        let ready = self.ready();
-        let button_text = format!("[ {} ]", t!("compliance.start"));
-        let button_width = (UnicodeWidthStr::width(button_text.as_str()) as u16).min(area.width);
-        let [status_area, button_area] =
-            Layout::horizontal([Constraint::Fill(1), Constraint::Length(button_width)]).areas(area);
-        if let Some(error) = &self.error {
-            frame.render_widget(
-                Paragraph::new(Line::styled(error.clone(), Style::new().fg(theme.danger))),
-                status_area,
-            );
-        }
-        self.hits.register(button_area, Target::Start);
-        let button_style = if self.selected == Focus::Start && ready {
-            theme.selection_style()
-        } else if ready {
-            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
-        } else {
-            Style::new().fg(theme.text_dim)
-        };
-        frame.render_widget(
-            Paragraph::new(Line::styled(button_text, button_style)).alignment(Alignment::Center),
-            button_area,
-        );
-    }
-
-    fn render_detail(&mut self, frame: &mut Frame, area: Rect, section: Section, theme: Theme) {
-        let (title, description) = match section {
+        let (title, description) = match self.section {
             Section::Eula => (
                 t!("compliance.minecraft_title"),
                 t!("compliance.minecraft_description"),
@@ -350,17 +403,18 @@ impl ComplianceContent {
                 t!("compliance.third_party_description"),
             ),
         };
+        let desc_height = wrapped_line_count(&description, area.width).clamp(1, 3);
         let [
             title_area,
             _title_gap,
-            description_area,
-            _description_gap,
+            desc_area,
+            _desc_gap,
             body_area,
-            footer_area,
+            action_area,
         ] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
-            Constraint::Length(2),
+            Constraint::Length(desc_height),
             Constraint::Length(1),
             Constraint::Fill(1),
             Constraint::Length(1),
@@ -378,53 +432,51 @@ impl ComplianceContent {
             Paragraph::new(description)
                 .style(Style::new().fg(theme.text_muted))
                 .wrap(Wrap { trim: true }),
-            description_area,
+            desc_area,
         );
 
-        match section {
-            Section::Eula => self.render_eula_reference(frame, body_area, theme),
-            Section::ThirdParty => self.render_third_party_references(frame, body_area, theme),
+        match self.section {
+            Section::Eula => self.render_eula_body(frame, body_area, theme),
+            Section::ThirdParty => self.render_third_party_body(frame, body_area, theme),
         }
-        self.render_detail_footer(frame, footer_area, theme);
+
+        self.render_agree_action(frame, action_area, theme);
     }
 
-    fn render_eula_reference(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
-        let [label_area, url_area, button_area, notice_area] = Layout::vertical([
-            Constraint::Length(1),
+    fn render_eula_body(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+        let [url_area, button_area, _rest] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
         ])
         .areas(area);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                t!("compliance.url_label"),
-                Style::new().fg(theme.text_dim),
-            )),
-            label_area,
+        let focused = self.focus == Focus::Detail(DetailItem::Link(0));
+        let bar = Span::styled(
+            "│ ",
+            Style::new().fg(if focused { theme.accent } else { theme.divider }),
         );
         frame.render_widget(
-            Paragraph::new(Line::styled(EULA_URL, Style::new().fg(theme.info))),
+            Paragraph::new(Line::from(vec![
+                bar.clone(),
+                Span::styled(EULA_URL, Style::new().fg(theme.info)),
+            ])),
             url_area,
         );
+        frame.render_widget(Paragraph::new(Line::from(vec![bar])), button_area);
         self.render_detail_button(
             frame,
-            button_area,
-            DetailAction::Link(0),
+            Rect {
+                x: button_area.x.saturating_add(2),
+                width: button_area.width.saturating_sub(2),
+                ..button_area
+            },
+            DetailItem::Link(0),
             &t!("compliance.open_eula"),
             theme,
         );
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                t!("compliance.eula_notice"),
-                Style::new().fg(theme.text_dim),
-            ))
-            .wrap(Wrap { trim: true }),
-            notice_area,
-        );
     }
 
-    fn render_third_party_references(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+    fn render_third_party_body(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
         let components = [
             Component {
                 name: "authlib-injector",
@@ -438,7 +490,7 @@ impl ComplianceContent {
             },
         ];
         for (index, component) in components.into_iter().enumerate() {
-            let y = area.y.saturating_add((index as u16).saturating_mul(4));
+            let y = area.y.saturating_add((index as u16).saturating_mul(5));
             if y >= area.bottom() {
                 break;
             }
@@ -464,35 +516,54 @@ impl ComplianceContent {
         component: Component,
         theme: Theme,
     ) {
-        let [name_area, description_area, url_area, button_area] = Layout::vertical([
+        let [name_area, desc_area, url_area, button_area] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
+        let focused = self.focus == Focus::Detail(DetailItem::Link(link_index));
+        let bar = Span::styled(
+            "│ ",
+            Style::new().fg(if focused { theme.accent } else { theme.divider }),
+        );
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                component.name.to_owned(),
-                Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
-            )),
+            Paragraph::new(Line::from(vec![
+                bar.clone(),
+                Span::styled(
+                    component.name.to_owned(),
+                    Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
+                ),
+            ])),
             name_area,
         );
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                component.description.into_owned(),
-                Style::new().fg(theme.text_muted),
-            )),
-            description_area,
+            Paragraph::new(Line::from(vec![
+                bar.clone(),
+                Span::styled(
+                    component.description.into_owned(),
+                    Style::new().fg(theme.text_muted),
+                ),
+            ])),
+            desc_area,
         );
         frame.render_widget(
-            Paragraph::new(Line::styled(component.url, Style::new().fg(theme.info))),
+            Paragraph::new(Line::from(vec![
+                bar.clone(),
+                Span::styled(component.url, Style::new().fg(theme.info)),
+            ])),
             url_area,
         );
+        frame.render_widget(Paragraph::new(Line::from(vec![bar])), button_area);
         self.render_detail_button(
             frame,
-            button_area,
-            DetailAction::Link(link_index),
+            Rect {
+                x: button_area.x.saturating_add(2),
+                width: button_area.width.saturating_sub(2),
+                ..button_area
+            },
+            DetailItem::Link(link_index),
             &t!("compliance.open_project"),
             theme,
         );
@@ -502,15 +573,18 @@ impl ComplianceContent {
         &mut self,
         frame: &mut Frame,
         area: Rect,
-        action: DetailAction,
+        item: DetailItem,
         label: &str,
         theme: Theme,
     ) {
+        if area.is_empty() {
+            return;
+        }
         let text = format!("[ {label} ]");
         let width = (UnicodeWidthStr::width(text.as_str()) as u16).min(area.width);
         let button_area = Rect::new(area.x, area.y, width, 1);
-        self.hits.register(button_area, Target::Detail(action));
-        let style = if self.detail_focus == action {
+        self.hits.register(button_area, Target::Detail(item));
+        let style = if self.focus == Focus::Detail(item) {
             theme.selection_style()
         } else {
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
@@ -518,30 +592,71 @@ impl ComplianceContent {
         render_button(frame, button_area, text, style);
     }
 
-    fn render_detail_footer(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+    fn render_agree_action(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
         if area.is_empty() {
             return;
         }
-        let back_text = format!("[ {} ]", t!("common.back"));
-        let decline_text = format!("[ {} ]", t!("compliance.decline"));
+        if self.section_checked(self.section) {
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    format!("✓ {}", t!("compliance.status_agreed")),
+                    Style::new().fg(theme.success).add_modifier(Modifier::BOLD),
+                )),
+                area,
+            );
+            return;
+        }
+
         let agree_text = format!("[ {} ]", t!("compliance.agree"));
-        let back_width = (UnicodeWidthStr::width(back_text.as_str()) as u16).min(area.width);
-        let decline_width = (UnicodeWidthStr::width(decline_text.as_str()) as u16).min(area.width);
-        let agree_width = (UnicodeWidthStr::width(agree_text.as_str()) as u16).min(area.width);
-        let [
-            status_area,
-            back_area,
-            _back_gap,
-            decline_area,
-            _decline_gap,
-            agree_area,
-        ] = Layout::horizontal([
+        let decline_text = format!("[ {} ]", t!("compliance.decline"));
+        let agree_w = (UnicodeWidthStr::width(agree_text.as_str()) as u16).min(area.width);
+        let decline_w = (UnicodeWidthStr::width(decline_text.as_str()) as u16).min(area.width);
+        let [agree_area, _gap, decline_area, _rest] = Layout::horizontal([
+            Constraint::Length(agree_w),
+            Constraint::Length(1),
+            Constraint::Length(decline_w),
             Constraint::Fill(1),
-            Constraint::Length(back_width),
+        ])
+        .areas(area);
+
+        self.hits
+            .register(agree_area, Target::Detail(DetailItem::Agree));
+        self.hits
+            .register(decline_area, Target::Detail(DetailItem::Decline));
+
+        let agree_style = if self.focus == Focus::Detail(DetailItem::Agree) {
+            theme.selection_style()
+        } else {
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+        };
+        let decline_style = if self.focus == Focus::Detail(DetailItem::Decline) {
+            Style::new()
+                .fg(theme.accent_fg)
+                .bg(theme.danger)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(theme.danger)
+        };
+
+        render_button(frame, agree_area, agree_text, agree_style);
+        render_button(frame, decline_area, decline_text, decline_style);
+    }
+
+    fn render_footer(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+        if area.is_empty() {
+            return;
+        }
+        let ready = self.ready();
+        let back_text = format!("[ {} ]", t!("common.back"));
+        let start_text = format!("[ {} ]", t!("compliance.start"));
+        let back_w = (UnicodeWidthStr::width(back_text.as_str()) as u16).min(area.width);
+        let start_w = (UnicodeWidthStr::width(start_text.as_str()) as u16).min(area.width);
+
+        let [status_area, back_area, _gap, start_area] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(back_w),
             Constraint::Length(1),
-            Constraint::Length(decline_width),
-            Constraint::Length(1),
-            Constraint::Length(agree_width),
+            Constraint::Length(start_w),
         ])
         .areas(area);
 
@@ -551,117 +666,148 @@ impl ComplianceContent {
                 status_area,
             );
         }
+
         self.hits
-            .register(back_area, Target::Detail(DetailAction::Back));
+            .register(back_area, Target::Footer(FooterAction::Back));
         self.hits
-            .register(decline_area, Target::Detail(DetailAction::Decline));
-        self.hits
-            .register(agree_area, Target::Detail(DetailAction::Agree));
-        let back_style = if self.detail_focus == DetailAction::Back {
+            .register(start_area, Target::Footer(FooterAction::Start));
+
+        let back_style = if self.focus == Focus::Footer(FooterAction::Back) {
             theme.selection_style()
         } else {
             Style::new().fg(theme.text_muted)
         };
-        let decline_style = if self.detail_focus == DetailAction::Decline {
+        let start_style = if self.focus == Focus::Footer(FooterAction::Start) && ready {
             theme.selection_style()
-        } else {
-            Style::new().fg(theme.text_muted)
-        };
-        let agree_style = if self.detail_focus == DetailAction::Agree {
-            theme.selection_style()
-        } else {
+        } else if ready {
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(theme.text_dim)
         };
+
         render_button(frame, back_area, back_text, back_style);
-        render_button(frame, decline_area, decline_text, decline_style);
-        render_button(frame, agree_area, agree_text, agree_style);
+        render_button(frame, start_area, start_text, start_style);
     }
 
     fn activate(&mut self, ctx: &Services, target: Target) -> PageEvent<Route> {
         match target {
-            Target::Row(section) => {
-                self.open_detail(section);
+            Target::Section(section) => {
+                self.section = section;
+                self.focus = Focus::List;
+                self.error = None;
                 PageEvent::Handled
             }
-            Target::Start if self.ready() => {
-                self.selected = Focus::Start;
-                self.complete(ctx)
-            }
-            Target::Start => PageEvent::Handled,
-            Target::Detail(action) => {
-                self.detail_focus = action;
-                match action {
-                    DetailAction::Link(index) => {
-                        if let Some(url) =
-                            self.detail.and_then(|section| detail_url(section, index))
-                        {
+            Target::Detail(item) => {
+                self.focus = Focus::Detail(item);
+                match item {
+                    DetailItem::Link(index) => {
+                        if let Some(url) = detail_url(self.section, index) {
                             match open_url(url) {
                                 Ok(()) => self.error = None,
                                 Err(error) => self.error = Some(error),
                             }
                         }
                     }
-                    DetailAction::Back => self.close_detail(),
-                    DetailAction::Decline => return exit_launcher(),
-                    DetailAction::Agree => {
-                        if let Some(section) = self.detail {
-                            match section {
-                                Section::Eula => self.eula_checked = true,
-                                Section::ThirdParty => self.third_party_checked = true,
-                            }
+                    DetailItem::Agree => {
+                        match self.section {
+                            Section::Eula => self.eula_checked = true,
+                            Section::ThirdParty => self.third_party_checked = true,
                         }
-                        self.close_detail();
+                        self.error = None;
+                        if let Some(next) = self.first_unchecked() {
+                            self.section = next;
+                            self.focus = Focus::Detail(DetailItem::Agree);
+                        } else {
+                            self.focus = Focus::Footer(FooterAction::Start);
+                        }
                     }
+                    DetailItem::Decline => return exit_launcher(),
                 }
                 PageEvent::Handled
             }
+            Target::Footer(action) => match action {
+                FooterAction::Back => back_to_language(),
+                FooterAction::Start => self.complete(ctx),
+            },
         }
     }
 
-    fn open_detail(&mut self, section: Section) {
-        self.detail = Some(section);
-        self.detail_focus = DetailAction::Link(0);
-        self.selected = Focus::row(section);
-        self.error = None;
-    }
-
-    fn close_detail(&mut self) {
-        self.detail = None;
-        self.detail_focus = DetailAction::Link(0);
-        self.error = None;
-    }
-
-    fn move_focus(&mut self, forward: bool) {
-        if let Some(section) = self.detail {
-            let actions = detail_actions(section);
-            let current = actions
-                .iter()
-                .position(|action| *action == self.detail_focus)
-                .unwrap_or(0);
-            let next = if forward {
-                (current + 1).min(actions.len() - 1)
-            } else {
-                current.saturating_sub(1)
-            };
-            self.detail_focus = actions[next];
-            self.error = None;
-            return;
-        }
-
-        self.selected = match (self.selected, forward) {
-            (Focus::Eula, false) => Focus::Eula,
-            (Focus::Eula, true) => Focus::ThirdParty,
-            (Focus::ThirdParty, false) => Focus::Eula,
-            (Focus::ThirdParty, true) if self.ready() => Focus::Start,
-            (Focus::ThirdParty, true) => Focus::ThirdParty,
-            (Focus::Start, false) => Focus::ThirdParty,
-            (Focus::Start, true) => Focus::Start,
+    fn detail_items(&self) -> Vec<DetailItem> {
+        let mut items = match self.section {
+            Section::Eula => vec![DetailItem::Link(0)],
+            Section::ThirdParty => vec![DetailItem::Link(0), DetailItem::Link(1)],
         };
+        if !self.section_checked(self.section) {
+            items.push(DetailItem::Agree);
+            items.push(DetailItem::Decline);
+        }
+        items
+    }
+
+    fn default_detail_item(&self) -> DetailItem {
+        if self.section_checked(self.section) {
+            DetailItem::Link(0)
+        } else {
+            DetailItem::Agree
+        }
+    }
+
+    fn step_detail(&mut self, current: DetailItem, forward: bool) {
+        let items = self.detail_items();
+        let pos = items.iter().position(|item| *item == current).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % items.len()
+        } else {
+            (pos + items.len() - 1) % items.len()
+        };
+        self.focus = Focus::Detail(items[next]);
         self.error = None;
+    }
+
+    fn footer_actions(&self) -> Vec<FooterAction> {
+        if self.ready() {
+            vec![FooterAction::Back, FooterAction::Start]
+        } else {
+            vec![FooterAction::Back]
+        }
+    }
+
+    fn default_footer_action(&self) -> FooterAction {
+        if self.ready() {
+            FooterAction::Start
+        } else {
+            FooterAction::Back
+        }
+    }
+
+    fn step_footer(&mut self, current: FooterAction, forward: bool) {
+        let actions = self.footer_actions();
+        let pos = actions
+            .iter()
+            .position(|action| *action == current)
+            .unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % actions.len()
+        } else {
+            (pos + actions.len() - 1) % actions.len()
+        };
+        self.focus = Focus::Footer(actions[next]);
+        self.error = None;
+    }
+
+    fn first_unchecked(&self) -> Option<Section> {
+        if !self.eula_checked {
+            Some(Section::Eula)
+        } else if !self.third_party_checked {
+            Some(Section::ThirdParty)
+        } else {
+            None
+        }
     }
 
     fn complete(&mut self, ctx: &Services) -> PageEvent<Route> {
         if !self.ready() {
+            self.error = Some(t!("compliance.incomplete_warning").into_owned());
             return PageEvent::Handled;
         }
         let mut config = ctx.config().snapshot();
@@ -688,13 +834,6 @@ impl ComplianceContent {
     }
 }
 
-fn detail_actions(section: Section) -> &'static [DetailAction] {
-    match section {
-        Section::Eula => &EULA_ACTIONS,
-        Section::ThirdParty => &THIRD_PARTY_ACTIONS,
-    }
-}
-
 fn detail_url(section: Section, index: usize) -> Option<&'static str> {
     match (section, index) {
         (Section::Eula, 0) => Some(EULA_URL),
@@ -704,6 +843,26 @@ fn detail_url(section: Section, index: usize) -> Option<&'static str> {
     }
 }
 
+fn render_horizontal_divider(frame: &mut Frame, area: Rect, theme: Theme) {
+    if area.is_empty() {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new("─".repeat(area.width as usize)).style(Style::new().fg(theme.divider)),
+        area,
+    );
+}
+
+fn render_vertical_divider(frame: &mut Frame, area: Rect, theme: Theme) {
+    if area.is_empty() {
+        return;
+    }
+    let lines = (0..area.height)
+        .map(|_| Line::styled(" │ ", Style::new().fg(theme.divider)))
+        .collect::<Vec<Line>>();
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 fn render_button(frame: &mut Frame, area: Rect, text: String, style: Style) {
     frame.render_widget(
         Paragraph::new(Line::styled(text, style)).alignment(Alignment::Center),
@@ -711,8 +870,20 @@ fn render_button(frame: &mut Frame, area: Rect, text: String, style: Style) {
     );
 }
 
+fn wrapped_line_count(text: &str, width: u16) -> u16 {
+    let max_width = (width as usize).max(1);
+    let total = UnicodeWidthStr::width(text);
+    total.div_ceil(max_width).max(1) as u16
+}
+
 fn checkbox(checked: bool) -> &'static str {
     if checked { "[✓]" } else { "[ ]" }
+}
+
+fn back_to_language() -> PageEvent<Route> {
+    PageEvent::Navigate(NavAction::Replace(Route::Onboarding(
+        OnboardingRoute::Language,
+    )))
 }
 
 fn exit_launcher() -> PageEvent<Route> {

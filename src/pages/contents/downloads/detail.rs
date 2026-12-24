@@ -47,24 +47,15 @@ fn render_failed(frame: &mut Frame, area: Rect, error: &str, theme: Theme) {
         Line::raw(""),
     ];
     lines.extend(error.lines().map(|line| Line::raw(line.to_owned())));
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(
-        t!("downloads.dismiss"),
-        Style::new().fg(theme.text_dim),
-    ));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
 }
 
 fn render_cancelled(frame: &mut Frame, area: Rect, theme: Theme) {
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(
-                t!("downloads.status_cancelled"),
-                Style::new().fg(theme.warning).add_modifier(Modifier::BOLD),
-            ),
-            Line::raw(""),
-            Line::styled(t!("downloads.dismiss"), Style::new().fg(theme.text_dim)),
-        ])
+        Paragraph::new(Line::styled(
+            t!("downloads.status_cancelled"),
+            Style::new().fg(theme.warning).add_modifier(Modifier::BOLD),
+        ))
         .wrap(Wrap { trim: true }),
         area,
     );
@@ -125,10 +116,8 @@ fn render_progress(frame: &mut Frame, area: Rect, session: &InstallSession, them
 
     frame.render_widget(Paragraph::new(stats), stats_area);
     let mut tasks = active_tasks(progress);
-    tasks.push('\n');
-    if session.phase.is_active() {
-        tasks.push_str(&t!("downloads.cancel_hint"));
-    } else {
+    if !session.phase.is_active() {
+        tasks.push('\n');
         tasks.push_str(&t!("downloads.status_cancelling"));
     }
     frame.render_widget(Paragraph::new(tasks).wrap(Wrap { trim: true }), tasks_area);

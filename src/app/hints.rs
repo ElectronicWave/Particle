@@ -29,7 +29,7 @@ pub fn render(
         }
 
         let key_text = format!("[{}]", hint.display());
-        let desc_text = format!("{} ", hint.description);
+        let desc_text = format!(" {}", hint.description);
         let item_width = (UnicodeWidthStr::width(key_text.as_str())
             + UnicodeWidthStr::width(desc_text.as_str())) as u16;
         let width = item_width.min(right.saturating_sub(x));
@@ -44,7 +44,7 @@ pub fn render(
             key_text,
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::raw(desc_text));
+        spans.push(Span::styled(desc_text, Style::new().fg(theme.text_muted)));
     }
 
     Paragraph::new(Line::from(spans)).render(area, buf);

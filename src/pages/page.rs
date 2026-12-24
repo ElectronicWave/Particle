@@ -50,11 +50,19 @@ impl<C> ShellPage<C> {
 
     fn on_sidebar_key(&mut self, route: &ShellRoute, key: KeyChord) -> PageEvent<ShellRoute> {
         match key.code {
-            KeyCode::Down => self.navigate_to(route, route.next()),
-            KeyCode::Up => self.navigate_to(route, route.previous()),
-            KeyCode::Enter | KeyCode::Right => {
+            KeyCode::Down | KeyCode::Char('j') => self.navigate_to(route, route.next()),
+            KeyCode::Up | KeyCode::Char('k') => self.navigate_to(route, route.previous()),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
                 self.focus = Focus::Content;
                 PageEvent::Handled
+            }
+            KeyCode::Char(digit @ '1'..='9') => {
+                let index = (digit as usize) - ('1' as usize);
+                if let Some(&target) = ShellRoute::all().get(index) {
+                    self.navigate_to(route, target)
+                } else {
+                    PageEvent::Ignored
+                }
             }
             _ => PageEvent::Ignored,
         }

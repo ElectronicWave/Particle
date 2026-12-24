@@ -12,8 +12,12 @@ use elemental::{
 };
 use ratail::{Context, Redraw, SnapshotStatus, Task, TaskCache};
 
-use crate::app::config::{
-    ConfigStore, LauncherConfig, build_launcher, validate_download_config, validate_launch_config,
+use crate::app::{
+    config::{
+        ConfigStore, LauncherConfig, build_launcher, validate_download_config,
+        validate_launch_config,
+    },
+    logs,
 };
 use crate::pages::route::Route;
 use crate::t;
@@ -152,7 +156,7 @@ impl Services {
             cape_store,
             ui.redraw().clone(),
             activity.clone(),
-        );
+        )?;
         let instances = InstanceService::new(
             launcher.clone(),
             config_service.clone(),
@@ -230,18 +234,24 @@ impl Services {
     }
 
     pub fn update_config(&self, next: LauncherConfig) -> Result<(), String> {
-        if next.storage_root != self.config.snapshot().storage_root
-            && (self.launch.has_running() || self.install.has_running())
-        {
+        let storage_changed = next.storage_root != self.config.snapshot().storage_root;
+        if storage_changed && (self.launch.has_running() || self.install.has_running()) {
             return Err(t!("settings.storage_root_busy").into_owned());
         }
+        let next_last_launches = if storage_changed {
+            Some(logs::latest_launches(&next.storage_root).map_err(|error| format!("{error:#}"))?)
+        } else {
+            None
+        };
         let change = self.config.update(next)?;
         if change.runtime_providers {
             self.runtimes.load();
         }
-        if change.storage_root {
+        if change.storage_root
+            && let Some(last_launches) = next_last_launches
+        {
             self.instances.reset_and_load();
-            self.launch.reload_history();
+            self.launch.replace_last_launches(last_launches);
         }
         Ok(())
     }

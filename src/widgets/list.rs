@@ -149,10 +149,33 @@ impl ListSelection {
         }
     }
 
+    pub fn page_down(&mut self) {
+        let step = (self.area.height as usize).saturating_sub(1).max(1);
+        if self.rendered_len == 0 {
+            return;
+        }
+        let next = self
+            .index()
+            .saturating_add(step)
+            .min(self.rendered_len.saturating_sub(1));
+        self.state.select(Some(next));
+    }
+
+    pub fn page_up(&mut self) {
+        let step = (self.area.height as usize).saturating_sub(1).max(1);
+        if self.rendered_len == 0 {
+            return;
+        }
+        let prev = self.index().saturating_sub(step);
+        self.state.select(Some(prev));
+    }
+
     pub fn handle_key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Down => self.next(),
             KeyCode::Up => self.previous(),
+            KeyCode::PageDown => self.page_down(),
+            KeyCode::PageUp => self.page_up(),
             KeyCode::Home => self.first(),
             KeyCode::End => self.last(),
             _ => return false,

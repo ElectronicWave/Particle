@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{app::shell::open_path, t};
 use elemental::core::minecraft::MinecraftVersion;
 use elemental::launcher::{InspectReport, Instance};
@@ -251,34 +249,25 @@ impl InstancesContent {
     }
 
     fn render_filter(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
-        let (text, style) = if let Some(search) = &self.search {
-            (
-                format!(
-                    "{} {}",
-                    t!("instances.search_label"),
-                    search.cursor_display()
-                ),
+        let mut spans = Vec::new();
+        if let Some(search) = &self.search {
+            spans.push(Span::styled(
+                format!("/ {}", search.cursor_display()),
                 Style::new().fg(theme.accent),
-            )
+            ));
+            spans.push(Span::styled("  ·  ", Style::new().fg(theme.divider)));
         } else if !self.query.is_empty() {
-            (
-                t!("instances.search_active", filter = self.query.as_str()).into_owned(),
+            spans.push(Span::styled(
+                format!("/ {}", self.query),
                 Style::new().fg(theme.accent),
-            )
-        } else {
-            (
-                t!("instances.search_hint").into_owned(),
-                Style::new().fg(theme.text_dim),
-            )
-        };
-        let line = Line::from(vec![
-            Span::styled(text, style),
-            Span::styled(
-                format!("  |  {} {}", t!("instances.sort_label"), self.sort.label()),
-                Style::new().fg(theme.text_dim),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+            ));
+            spans.push(Span::styled("  ·  ", Style::new().fg(theme.divider)));
+        }
+        spans.push(Span::styled(
+            format!("{} {}", t!("instances.sort_label"), self.sort.label()),
+            Style::new().fg(theme.text_dim),
+        ));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
     fn render_status(&mut self, ctx: &Services, frame: &mut Frame, area: Rect, theme: Theme) {
@@ -429,14 +418,7 @@ impl InstancesContent {
             .collect::<Vec<&Instance>>();
 
         let last_launch = if self.sort == SortMode::LastLaunch {
-            let mut latest = HashMap::<String, u128>::new();
-            for entry in ctx.launch().history() {
-                latest
-                    .entry(entry.instance_name)
-                    .and_modify(|time| *time = (*time).max(entry.started_at_millis))
-                    .or_insert(entry.started_at_millis);
-            }
-            Some(latest)
+            Some(ctx.launch().last_launches())
         } else {
             None
         };
@@ -470,9 +452,7 @@ impl InstancesContent {
                     let latest = last_launch.as_ref().expect("last launch map missing");
                     latest
                         .get(&right.instance_name)
-                        .copied()
-                        .unwrap_or_default()
-                        .cmp(&latest.get(&left.instance_name).copied().unwrap_or_default())
+                        .cmp(&latest.get(&left.instance_name))
                 }
             };
             ordering.then_with(|| left.instance_name.cmp(&right.instance_name))
@@ -820,12 +800,6 @@ fn render_launch_status(ctx: &Services, frame: &mut Frame, area: Rect, theme: Th
                         Style::new().fg(theme.text_dim),
                     ),
                 ];
-                if let Some(error) = ctx.launch().history_error() {
-                    lines.push(Line::styled(
-                        t!("instances.history_failed", error = error),
-                        Style::new().fg(theme.warning),
-                    ));
-                }
                 if let Some(completion) = ctx
                     .launch()
                     .completion()

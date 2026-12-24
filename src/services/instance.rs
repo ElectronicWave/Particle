@@ -9,11 +9,7 @@ use anyhow::{Context, Error, bail};
 use elemental::launcher::InspectReport;
 use ratail::{Redraw, Snapshot, Task};
 
-use crate::app::{
-    config::instance_root,
-    launch::{LaunchTracker, rename_instance_history},
-    logs,
-};
+use crate::app::{config::instance_root, launch::LaunchTracker, logs};
 
 use super::{activity::InstanceActivity, config::ConfigService, launcher::LauncherHandle};
 
@@ -59,9 +55,17 @@ impl InstanceService {
             return false;
         };
         let launcher = self.launcher.get();
+        let tracker = self.tracker.clone();
         self.instances.spawn_once(move || async move {
             let _lease = lease;
+            let tracker_name = instance_name.clone();
             launcher.remove_instance(instance_name).await?;
+            tracker
+                .state
+                .lock()
+                .expect("launch state lock poisoned")
+                .last_launches
+                .remove(&tracker_name);
             launcher.inspect_instances().await.map_err(Error::from)
         })
     }
@@ -92,19 +96,10 @@ impl InstanceService {
             })
             .await
             .context("instance rename worker failed")??;
-            let current_log_dir = logs::log_directory(&storage_root, &current_name);
-            let next_log_dir = logs::log_directory(&storage_root, &next_name);
             {
                 let mut state = tracker.state.lock().expect("launch state lock poisoned");
-                if let Err(error) = rename_instance_history(
-                    &storage_root,
-                    &mut state.history,
-                    &current_name,
-                    &next_name,
-                    &current_log_dir,
-                    &next_log_dir,
-                ) {
-                    state.history_error = Some(format!("{error:#}"));
+                if let Some(started_at) = state.last_launches.remove(&current_name) {
+                    state.last_launches.insert(next_name.clone(), started_at);
                 }
             }
             launcher.inspect_instances().await.map_err(Error::from)
@@ -125,14 +120,22 @@ impl InstanceService {
         };
         let launcher = self.launcher.get();
         let storage_root = self.config.snapshot().storage_root;
+        let tracker = self.tracker.clone();
         self.instances.spawn_once(move || async move {
             let _source_lease = source_lease;
             let _target_lease = target_lease;
+            let worker_target = target_name.clone();
             tokio::task::spawn_blocking(move || {
-                duplicate_instance(&storage_root, &source_name, &target_name)
+                duplicate_instance(&storage_root, &source_name, &worker_target)
             })
             .await
             .context("instance duplicate worker failed")??;
+            tracker
+                .state
+                .lock()
+                .expect("launch state lock poisoned")
+                .last_launches
+                .remove(&target_name);
             launcher.inspect_instances().await.map_err(Error::from)
         })
     }

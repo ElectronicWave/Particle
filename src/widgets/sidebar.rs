@@ -1,14 +1,14 @@
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     widgets::{
         Block, BorderType, Borders, HighlightSpacing, List, ListState, Padding, StatefulWidget,
         Widget,
     },
 };
 
-use crate::theme::Theme;
+use crate::{t, theme::Theme};
 
 pub struct Sidebar {
     items: Vec<String>,
@@ -35,6 +35,13 @@ impl Widget for Sidebar {
         } else {
             Style::new().fg(self.theme.border)
         };
+        let title_style = if self.focused {
+            Style::new()
+                .fg(self.theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(self.theme.text_muted)
+        };
         let highlight_style = if self.focused {
             self.theme.selection_style()
         } else {
@@ -44,6 +51,8 @@ impl Widget for Sidebar {
         let list = List::new(self.items)
             .block(
                 Block::default()
+                    .title(format!(" {} ", t!("app.name")))
+                    .title_style(title_style)
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(border_style)

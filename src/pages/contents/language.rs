@@ -14,9 +14,16 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::Line,
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, HighlightSpacing, List, ListItem, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+enum Focus {
+    #[default]
+    List,
+    Continue,
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Target {
@@ -26,6 +33,7 @@ enum Target {
 #[derive(Debug)]
 pub struct LanguageContent {
     list: ListSelection,
+    focus: Focus,
     hits: HitMap<Target>,
     error: Option<String>,
 }
@@ -34,6 +42,7 @@ impl Default for LanguageContent {
     fn default() -> Self {
         Self {
             list: ListSelection::wrap(0).with_click_activation(ClickActivation::SingleClick),
+            focus: Focus::List,
             hits: HitMap::new(),
             error: None,
         }
@@ -50,6 +59,7 @@ impl Page<Services> for LanguageContent {
             .position(|locale| locale.code == current)
             .unwrap_or(0);
         self.list.select(Some(selected));
+        self.focus = Focus::List;
     }
 
     fn on_input(&mut self, ctx: &Services, _route: &Route, input: InputEvent) -> PageEvent<Route> {
@@ -58,10 +68,12 @@ impl Page<Services> for LanguageContent {
                 && target == Target::Continue
                 && matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
             {
+                self.focus = Focus::Continue;
                 return self.confirm(ctx);
             }
             return match self.list.handle_input(&input) {
                 ListAction::Changed | ListAction::Activate(_) => {
+                    self.focus = Focus::List;
                     self.apply_selection(ctx);
                     PageEvent::Handled
                 }
@@ -80,8 +92,40 @@ impl Page<Services> for LanguageContent {
         }
 
         match key.code {
-            KeyCode::Up | KeyCode::Down => {
-                if self.list.handle_input(&input) == ListAction::Changed {
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+                self.focus = match self.focus {
+                    Focus::List => Focus::Continue,
+                    Focus::Continue => Focus::List,
+                };
+                PageEvent::Handled
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                match self.focus {
+                    Focus::List => {
+                        self.list.previous();
+                        self.apply_selection(ctx);
+                    }
+                    Focus::Continue => {
+                        self.focus = Focus::List;
+                    }
+                }
+                PageEvent::Handled
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                match self.focus {
+                    Focus::List => {
+                        self.list.next();
+                        self.apply_selection(ctx);
+                    }
+                    Focus::Continue => {
+                        self.focus = Focus::List;
+                    }
+                }
+                PageEvent::Handled
+            }
+            KeyCode::Home | KeyCode::End | KeyCode::PageUp | KeyCode::PageDown => {
+                self.focus = Focus::List;
+                if self.list.handle_key(key.code) {
                     self.apply_selection(ctx);
                 }
                 PageEvent::Handled
@@ -95,6 +139,7 @@ impl Page<Services> for LanguageContent {
     fn keybindings(&self, _route: &Route) -> Vec<KeyHint> {
         vec![
             KeyHint::label("↑/↓", t!("compliance.navigate")),
+            KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.focus")),
             KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("compliance.next")),
             KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("compliance.exit")),
         ]
@@ -124,8 +169,8 @@ impl Page<Services> for LanguageContent {
 
         let locales = i18n::available_locales();
         let visible_locales = locales.len().clamp(1, 8) as u16;
-        let panel_height = visible_locales.saturating_add(5).min(content.height);
-        let panel_width = 48.min(content.width);
+        let panel_height = visible_locales.saturating_add(6).min(content.height);
+        let panel_width = 56.min(content.width);
         let panel = Rect::new(
             content
                 .x
@@ -139,12 +184,14 @@ impl Page<Services> for LanguageContent {
 
         let [
             title_area,
-            _title_gap,
+            top_divider,
+            _top_gap,
             list_area,
             _list_gap,
             divider_area,
             action_area,
         ] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -161,14 +208,28 @@ impl Page<Services> for LanguageContent {
             )),
             title_area,
         );
+        frame.render_widget(
+            Paragraph::new("─".repeat(top_divider.width as usize))
+                .style(Style::new().fg(theme.divider)),
+            top_divider,
+        );
 
         let items = locales
             .iter()
-            .map(|locale| ListItem::new(Line::raw(format!("  {}", locale.name))))
+            .map(|locale| ListItem::new(Line::raw(locale.name.clone())))
             .collect::<Vec<ListItem>>();
         self.list.set_area(list_area, items.len());
+        let list_highlight = if self.focus == Focus::List {
+            theme.selection_style()
+        } else {
+            Style::new().fg(theme.accent)
+        };
         frame.render_stateful_widget(
-            List::new(items).highlight_style(theme.selection_style()),
+            List::new(items)
+                .style(Style::new().fg(theme.text))
+                .highlight_style(list_highlight)
+                .highlight_symbol("▸ ")
+                .highlight_spacing(HighlightSpacing::Always),
             list_area,
             self.list.state_mut(),
         );
@@ -192,12 +253,13 @@ impl Page<Services> for LanguageContent {
             );
         }
         self.hits.register(button_area, Target::Continue);
+        let button_style = if self.focus == Focus::Continue {
+            theme.selection_style()
+        } else {
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+        };
         frame.render_widget(
-            Paragraph::new(Line::styled(
-                button_text,
-                Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
-            ))
-            .alignment(Alignment::Center),
+            Paragraph::new(Line::styled(button_text, button_style)).alignment(Alignment::Center),
             button_area,
         );
     }

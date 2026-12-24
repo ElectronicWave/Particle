@@ -4,15 +4,16 @@ use std::{
 };
 
 use elemental::launcher::Instance;
-use ratail::{InputEvent, KeyChord, KeyHint, Modal, ModalOutcome};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, Modal, ModalOutcome, MouseKind};
 use ratatui::{
     Frame,
     crossterm::event::KeyCode,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::config::{load_instance_config_sync, simplified_path},
@@ -27,6 +28,7 @@ pub(super) struct InstanceDetailsModal {
     java: String,
     size_receiver: Receiver<Result<u64, String>>,
     size: Option<Result<u64, String>>,
+    hits: HitMap<()>,
 }
 
 impl InstanceDetailsModal {
@@ -69,6 +71,7 @@ impl InstanceDetailsModal {
             java,
             size_receiver: receiver,
             size: None,
+            hits: HitMap::new(),
         }
     }
 }
@@ -77,6 +80,12 @@ impl Modal<Services> for InstanceDetailsModal {
     type Value = ();
 
     fn on_input(&mut self, _ctx: &Services, input: InputEvent) -> ModalOutcome<Self::Value> {
+        if let InputEvent::Mouse(mouse) = input {
+            return match (self.hits.hit_mouse_copied(mouse), mouse.kind) {
+                (None, MouseKind::Click | MouseKind::RightClick) => ModalOutcome::Completed(()),
+                _ => ModalOutcome::Handled,
+            };
+        }
         match input.key().map(|key| key.code) {
             Some(KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q' | 'Q')) => {
                 ModalOutcome::Completed(())
@@ -104,17 +113,20 @@ impl Modal<Services> for InstanceDetailsModal {
     }
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
+        self.hits.clear();
         let theme = ctx.ui().theme();
-        let popup = centered_popup(area, 72, 12);
+        let popup = centered_popup(area, 72, 9);
         frame.render_widget(Clear, popup);
         let block = Block::default()
             .title(format!(" {} ", self.instance.instance_name))
             .title_style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD))
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(theme.border_focused));
+            .border_style(Style::new().fg(theme.border_focused))
+            .padding(Padding::new(2, 2, 1, 1));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
+        self.hits.register(popup, ());
 
         let version = self
             .instance
@@ -139,11 +151,6 @@ impl Modal<Services> for InstanceDetailsModal {
             detail_line(t!("instances.details_loader"), loader, theme),
             detail_line(t!("instances.details_java"), self.java.clone(), theme),
             detail_line(t!("instances.details_size"), size, theme),
-            Line::raw(""),
-            Line::styled(
-                t!("instances.details_help"),
-                Style::new().fg(theme.text_dim),
-            ),
         ];
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
     }
@@ -168,9 +175,12 @@ pub(super) fn centered_popup(area: Rect, preferred_width: u16, preferred_height:
 }
 
 fn detail_line<'a>(label: impl Into<String>, value: impl Into<String>, theme: Theme) -> Line<'a> {
+    const LABEL_WIDTH: usize = 16;
+    let label = label.into();
+    let padding = LABEL_WIDTH.saturating_sub(UnicodeWidthStr::width(label.as_str()));
     Line::from(vec![
         Span::styled(
-            format!("{:<18}", label.into()),
+            format!("{label}{}", " ".repeat(padding)),
             Style::new().fg(theme.text_dim),
         ),
         Span::raw(value.into()),

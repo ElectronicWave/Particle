@@ -3,8 +3,8 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
     layout::Rect,
-    style::Style,
-    widgets::{Block, BorderType, Borders, Clear, List, ListState},
+    style::{Modifier, Style},
+    widgets::{Block, BorderType, Borders, Clear, HighlightSpacing, List, ListState},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -87,11 +87,24 @@ impl<T> Modal<Services> for Dropdown<T> {
                     return ModalOutcome::Ignored;
                 }
                 match key.code {
-                    KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+                    KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown => {
                         self.selection.handle_key(key.code);
                         ModalOutcome::Handled
                     }
-                    KeyCode::Enter => {
+                    KeyCode::Char('j') => {
+                        self.selection.next();
+                        ModalOutcome::Handled
+                    }
+                    KeyCode::Char('k') => {
+                        self.selection.previous();
+                        ModalOutcome::Handled
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => {
                         ModalOutcome::Completed(self.options.remove(self.selection.index()).1)
                     }
                     KeyCode::Esc => ModalOutcome::Cancelled,
@@ -143,7 +156,8 @@ impl<T> Modal<Services> for Dropdown<T> {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(theme.border_focused))
-            .title(self.title.clone());
+            .title(format!(" {} ", self.title))
+            .title_style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         self.hits.register(popup, DropdownRegion::Popup);
@@ -155,7 +169,8 @@ impl<T> Modal<Services> for Dropdown<T> {
         let list = List::new(self.options.iter().map(|(label, _)| label.as_str()))
             .style(Style::new().fg(theme.text))
             .highlight_style(theme.selection_style())
-            .highlight_symbol(HIGHLIGHT_SYMBOL);
+            .highlight_symbol(HIGHLIGHT_SYMBOL)
+            .highlight_spacing(HighlightSpacing::Always);
 
         let visible = inner.height as usize;
         let selected = self.selection.index().min(self.options.len() - 1);
