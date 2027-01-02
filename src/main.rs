@@ -16,6 +16,9 @@ use crate::services::Services;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let (config_store, config) = app::config::load().await?;
     i18n::init(config.language.as_deref())?;
 

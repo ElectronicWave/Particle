@@ -4,7 +4,7 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyModifiers},
     layout::Rect,
     style::{Modifier, Style},
-    widgets::{Block, BorderType, Borders, Clear, HighlightSpacing, List, ListState},
+    widgets::{Block, BorderType, Borders, Clear, HighlightSpacing, List},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -24,60 +24,41 @@ enum DropdownRegion {
     List,
 }
 
-/// A dropdown whose options carry values, so callers handle domain results directly.
 #[derive(Debug)]
-pub struct Dropdown<T> {
+struct DropdownCore {
     title: String,
-    options: Vec<(String, T)>,
+    labels: Vec<String>,
     selection: ListSelection,
     anchor: Option<Rect>,
     hits: HitMap<DropdownRegion>,
-    offset: usize,
 }
 
-impl<T> Dropdown<T> {
-    pub fn open(title: impl Into<String>, options: Vec<(String, T)>, selected: usize) -> Self {
+impl DropdownCore {
+    fn new(title: String, labels: Vec<String>, selected: usize) -> Self {
+        let mut selection = ListSelection::wrap(selected);
+        selection.set_len(labels.len());
         Self {
-            title: title.into(),
-            options,
-            selection: ListSelection::wrap(selected),
+            title,
+            labels,
+            selection,
             anchor: None,
             hits: HitMap::new(),
-            offset: 0,
         }
     }
 
-    /// Sets the screen rect the dropdown points at. Callers that position the
-    /// dropdown themselves set this before rendering it through [`Modal`].
-    pub fn set_anchor(&mut self, anchor: Rect) {
-        self.anchor = Some(anchor);
-    }
-
-    pub fn with_anchor(mut self, anchor: Rect) -> Self {
-        self.anchor = Some(anchor);
-        self
-    }
-
-    pub fn selected_value(&self) -> Option<&T> {
-        if self.options.is_empty() {
+    fn selected_index(&self) -> Option<usize> {
+        if self.labels.is_empty() {
             return None;
         }
-
-        self.options
-            .get(self.selection.index().min(self.options.len() - 1))
-            .map(|(_, value)| value)
+        Some(self.selection.index().min(self.labels.len() - 1))
     }
-}
 
-impl<T> Modal<Services> for Dropdown<T> {
-    type Value = T;
-
-    fn on_input(&mut self, _ctx: &Services, input: InputEvent) -> ModalOutcome<T> {
-        if self.options.is_empty() {
+    fn on_input(&mut self, input: InputEvent) -> ModalOutcome<usize> {
+        if self.labels.is_empty() {
             return ModalOutcome::Cancelled;
         }
 
-        self.selection.set_len(self.options.len());
+        self.selection.set_len(self.labels.len());
         match input {
             InputEvent::Key(key) => {
                 if key
@@ -105,7 +86,9 @@ impl<T> Modal<Services> for Dropdown<T> {
                         ModalOutcome::Handled
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        ModalOutcome::Completed(self.options.remove(self.selection.index()).1)
+                        let index = self.selection.index();
+                        self.labels.remove(index);
+                        ModalOutcome::Completed(index)
                     }
                     KeyCode::Esc => ModalOutcome::Cancelled,
                     _ => ModalOutcome::Handled,
@@ -126,15 +109,17 @@ impl<T> Modal<Services> for Dropdown<T> {
                     (Some(hit), MouseKind::Click | MouseKind::DoubleClick)
                         if hit.id == DropdownRegion::List =>
                     {
-                        let index = self.offset + hit.row as usize;
-                        if index < self.options.len() {
+                        let index = self.selection.offset() + hit.row as usize;
+                        if index < self.labels.len() {
                             self.selection.select(Some(index));
-                            ModalOutcome::Completed(self.options.remove(index).1)
+                            self.labels.remove(index);
+                            ModalOutcome::Completed(index)
                         } else {
-                            ModalOutcome::Ignored
+                            ModalOutcome::Handled
                         }
                     }
-                    _ => ModalOutcome::Ignored,
+                    (Some(_), _) => ModalOutcome::Handled,
+                    (None, _) => ModalOutcome::Ignored,
                 }
             }
             InputEvent::Paste(_) => ModalOutcome::Ignored,
@@ -143,13 +128,13 @@ impl<T> Modal<Services> for Dropdown<T> {
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
         self.hits.clear();
-        if self.options.is_empty() {
+        if self.labels.is_empty() || area.is_empty() {
             return;
         }
 
         let theme = ctx.ui().theme();
         let anchor = self.anchor.unwrap_or_else(|| default_anchor(area));
-        let popup = popup_area(area, anchor, &self.title, &self.options);
+        let popup = popup_area(area, anchor, &self.title, &self.labels);
         frame.render_widget(Clear, popup);
 
         let block = Block::default()
@@ -165,59 +150,117 @@ impl<T> Modal<Services> for Dropdown<T> {
             return;
         }
         self.hits.register(inner, DropdownRegion::List);
+        self.selection.set_area(inner, self.labels.len());
 
-        let list = List::new(self.options.iter().map(|(label, _)| label.as_str()))
+        let list = List::new(self.labels.iter().map(String::as_str))
             .style(Style::new().fg(theme.text))
             .highlight_style(theme.selection_style())
             .highlight_symbol(HIGHLIGHT_SYMBOL)
             .highlight_spacing(HighlightSpacing::Always);
 
-        let visible = inner.height as usize;
-        let selected = self.selection.index().min(self.options.len() - 1);
-        let offset = selected.saturating_add(1).saturating_sub(visible);
-        self.offset = offset;
-        let mut list_state = ListState::default()
-            .with_selected(Some(selected))
-            .with_offset(offset);
-        frame.render_stateful_widget(list, inner, &mut list_state);
+        frame.render_stateful_widget(list, inner, self.selection.state_mut());
     }
 
-    fn keybindings(&self) -> Vec<KeyHint> {
+    fn keybindings() -> Vec<KeyHint> {
         vec![
-            KeyHint::label("↑/↓", t!("common.select")),
+            KeyHint::label("↑/↓", t!("common.browse")),
             KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
             KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
         ]
     }
 }
 
+/// A dropdown whose options carry values, so callers handle domain results directly.
+#[derive(Debug)]
+pub struct Dropdown<T> {
+    core: DropdownCore,
+    values: Vec<T>,
+}
+
+impl<T> Dropdown<T> {
+    pub fn open(title: impl Into<String>, options: Vec<(String, T)>, selected: usize) -> Self {
+        let mut labels = Vec::with_capacity(options.len());
+        let mut values = Vec::with_capacity(options.len());
+        for (label, value) in options {
+            labels.push(label);
+            values.push(value);
+        }
+        Self {
+            core: DropdownCore::new(title.into(), labels, selected),
+            values,
+        }
+    }
+
+    pub fn set_anchor(&mut self, anchor: Rect) {
+        self.core.anchor = Some(anchor);
+    }
+
+    pub fn with_anchor(mut self, anchor: Rect) -> Self {
+        self.core.anchor = Some(anchor);
+        self
+    }
+
+    pub fn selected_value(&self) -> Option<&T> {
+        self.core
+            .selected_index()
+            .and_then(|index| self.values.get(index))
+    }
+}
+
+impl<T> Modal<Services> for Dropdown<T> {
+    type Value = T;
+
+    fn on_input(&mut self, _ctx: &Services, input: InputEvent) -> ModalOutcome<T> {
+        match self.core.on_input(input) {
+            ModalOutcome::Ignored => ModalOutcome::Ignored,
+            ModalOutcome::Handled => ModalOutcome::Handled,
+            ModalOutcome::Cancelled => ModalOutcome::Cancelled,
+            ModalOutcome::Completed(index) => ModalOutcome::Completed(self.values.remove(index)),
+        }
+    }
+
+    fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
+        self.core.render(ctx, frame, area);
+    }
+
+    fn keybindings(&self) -> Vec<KeyHint> {
+        DropdownCore::keybindings()
+    }
+}
+
 fn default_anchor(area: Rect) -> Rect {
     Rect {
         x: area.x,
-        y: area.bottom().saturating_sub(2),
+        y: area.bottom().saturating_sub(2).max(area.y),
         width: 1,
         height: 1,
     }
 }
 
-fn popup_area<T>(area: Rect, anchor: Rect, title: &str, options: &[(String, T)]) -> Rect {
-    let content_width = options
+fn popup_area(area: Rect, anchor: Rect, title: &str, labels: &[String]) -> Rect {
+    let content_width = labels
         .iter()
-        .map(|(label, _)| UnicodeWidthStr::width(label.as_str()))
+        .map(|label| UnicodeWidthStr::width(label.as_str()))
         .max()
         .unwrap_or_default()
-        .max(UnicodeWidthStr::width(title)) as u16;
-    let width = (content_width + HORIZONTAL_PADDING + HIGHLIGHT_WIDTH + 2)
-        .max(MIN_WIDTH)
-        .min(area.width);
-    let height = (options.len() as u16 + VERTICAL_PADDING).min(area.height);
+        .max(UnicodeWidthStr::width(title));
+    let desired_width = u16::try_from(content_width)
+        .unwrap_or(u16::MAX)
+        .saturating_add(HORIZONTAL_PADDING + HIGHLIGHT_WIDTH + 2);
+    let width = desired_width.max(MIN_WIDTH).min(area.width);
+    let desired_height = u16::try_from(labels.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(VERTICAL_PADDING);
+    let height = desired_height.min(area.height);
 
-    let x = anchor.x.min(area.right().saturating_sub(width));
-    let below = anchor.y.saturating_add(1);
+    let max_x = area.right().saturating_sub(width);
+    let x = anchor.x.clamp(area.x, max_x.max(area.x));
+    let below = anchor.y.saturating_add(1).max(area.y);
+    let max_y = area.bottom().saturating_sub(height).max(area.y);
     let y = if below.saturating_add(height) <= area.bottom() {
         below
     } else {
-        anchor.y.saturating_sub(height).max(area.y)
+        anchor.y.saturating_sub(height).clamp(area.y, max_y)
     };
 
     Rect {

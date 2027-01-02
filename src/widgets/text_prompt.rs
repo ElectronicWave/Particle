@@ -16,6 +16,7 @@ use crate::{
 
 pub struct TextPrompt<T> {
     title: String,
+    help: String,
     edit: TextEdit,
     value: Option<T>,
     error: Option<String>,
@@ -26,13 +27,14 @@ pub struct TextPrompt<T> {
 impl<T> TextPrompt<T> {
     pub fn new(
         title: impl Into<String>,
-        _help: impl Into<String>,
+        help: impl Into<String>,
         initial: impl Into<String>,
         value: T,
         validate: fn(&str) -> Result<(), String>,
     ) -> Self {
         Self {
             title: title.into(),
+            help: help.into(),
             edit: TextEdit::new(initial.into()),
             value: Some(value),
             error: None,
@@ -72,15 +74,27 @@ impl<T> Modal<Services> for TextPrompt<T> {
                 self.error = None;
                 ModalOutcome::Handled
             }
+            EditEvent::Moved => ModalOutcome::Handled,
             EditEvent::Unhandled => ModalOutcome::Ignored,
         }
     }
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
         self.hits.clear();
+        if area.width < 6 || area.height < 4 {
+            return;
+        }
         let theme = ctx.ui().theme();
-        let width = area.width.saturating_sub(4).min(64);
-        let height = if self.error.is_some() { 7 } else { 5 }.min(area.height.saturating_sub(2));
+        let has_footer = self.error.is_some() || !self.help.is_empty();
+        let desired_height: u16 = if self.error.is_some() {
+            8
+        } else if has_footer {
+            7
+        } else {
+            5
+        };
+        let width = area.width.saturating_sub(4).clamp(1, 64);
+        let height = desired_height.min(area.height.saturating_sub(1).max(3));
         let popup = Rect::new(
             area.x + area.width.saturating_sub(width) / 2,
             area.y + area.height.saturating_sub(height) / 2,
@@ -101,19 +115,24 @@ impl<T> Modal<Services> for TextPrompt<T> {
         if inner.is_empty() {
             return;
         }
-        if let Some(error) = &self.error {
-            let [input_area, _gap, error_area] = Layout::vertical([
+        if has_footer && inner.height >= 3 {
+            let [input_area, _gap, footer_area] = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Fill(1),
             ])
             .areas(inner);
             render_input(frame, input_area, &self.edit, theme);
+            let footer_line = if let Some(error) = &self.error {
+                Line::styled(error.clone(), Style::new().fg(theme.danger))
+            } else {
+                Line::styled(self.help.clone(), Style::new().fg(theme.text_dim))
+            };
             frame.render_widget(
-                Paragraph::new(Line::styled(error.clone(), Style::new().fg(theme.danger)))
+                Paragraph::new(footer_line)
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true }),
-                error_area,
+                footer_area,
             );
         } else {
             render_input(frame, inner, &self.edit, theme);
@@ -129,10 +148,14 @@ impl<T> Modal<Services> for TextPrompt<T> {
 }
 
 fn render_input(frame: &mut Frame, area: Rect, edit: &TextEdit, theme: crate::theme::Theme) {
+    let available = usize::from(area.width).saturating_sub(2);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("› ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
-            Span::styled(edit.cursor_display(), Style::new().fg(theme.text)),
+            Span::styled(
+                "› ",
+                Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(edit.visible_display(available), Style::new().fg(theme.text)),
         ])),
         area,
     );

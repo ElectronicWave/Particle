@@ -2,10 +2,10 @@ use elemental::{
     core::minecraft::MinecraftVersionId,
     driver::{catalog::GameVersion, descriptors::VANILLA_DRIVER},
 };
-use ratail::{HitMap, InputEvent, KeyChord, KeyHint, NavAction, Page, PageEvent};
+use ratail::{HitMap, InputEvent, KeyChord, KeyHint, NavAction, Page, PageEvent, SnapshotStatus};
 use ratatui::{
     Frame,
-    crossterm::event::KeyModifiers,
+    crossterm::event::{KeyCode, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     widgets::{List, ListItem},
 };
@@ -31,7 +31,7 @@ pub(super) struct GameVersionsPage {
 impl Default for GameVersionsPage {
     fn default() -> Self {
         Self {
-            versions: ListSelection::clamp().with_click_activation(ClickActivation::ReselectClick),
+            versions: ListSelection::clamp().with_click_activation(ClickActivation::Reselect),
             filter_hits: HitMap::new(),
             query: None,
         }
@@ -40,20 +40,11 @@ impl Default for GameVersionsPage {
 
 impl Page<Services, CatalogRoute> for GameVersionsPage {
     fn init(&mut self, ctx: &Services, route: &CatalogRoute) {
-        let CatalogRoute::GameVersions { driver, .. } = route else {
-            return;
-        };
-        let driver = ctx.catalog().drivers()[*driver];
-        if ctx
-            .catalog()
-            .versions(driver)
-            .snapshot()
-            .view()
-            .data
-            .is_none()
-        {
-            ctx.catalog().load_versions(driver);
-        }
+        self.ensure_loaded(ctx, route);
+    }
+
+    fn resume(&mut self, ctx: &Services, route: &CatalogRoute) {
+        self.ensure_loaded(ctx, route);
     }
 
     fn on_input(
@@ -90,35 +81,40 @@ impl Page<Services, CatalogRoute> for GameVersionsPage {
         }
 
         if let Some(query) = self.query.as_mut() {
-            if let Some(key) = input.key()
-                && key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            {
-                return PageEvent::Ignored;
-            }
-            match self.versions.handle_input(&input) {
-                ListAction::Changed => return PageEvent::Handled,
-                ListAction::Activate(_) => return self.activate_selected(ctx, *driver, *filter),
-                ListAction::Ignored => {}
-            }
-            return match query.handle_input(&input) {
+            match query.handle_input(&input) {
                 EditEvent::Changed => {
                     self.versions.select(Some(0));
-                    PageEvent::Handled
+                    return PageEvent::Handled;
                 }
-                EditEvent::Submit => self.activate_selected(ctx, *driver, *filter),
+                EditEvent::Moved => return PageEvent::Handled,
+                EditEvent::Submit => return self.activate_selected(ctx, *driver, *filter),
                 EditEvent::Cancel => {
                     self.query = None;
                     self.versions.select(Some(0));
-                    PageEvent::Handled
+                    return PageEvent::Handled;
                 }
-                EditEvent::Unhandled => PageEvent::Ignored,
+                EditEvent::Unhandled => {}
+            }
+            return match self.versions.handle_input(&input) {
+                ListAction::Changed => PageEvent::Handled,
+                ListAction::Activate(_) => self.activate_selected(ctx, *driver, *filter),
+                ListAction::Ignored => PageEvent::Ignored,
             };
         }
 
         if input == InputEvent::Key(KeyChord::char('/')) {
             self.query = Some(TextEdit::new(String::new()));
+            return PageEvent::Handled;
+        }
+        if let Some(key) = input.key()
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && key.code == KeyCode::Char('r')
+        {
+            if let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) {
+                ctx.catalog().refresh_versions(driver_descriptor);
+            }
             return PageEvent::Handled;
         }
 
@@ -142,6 +138,10 @@ impl Page<Services, CatalogRoute> for GameVersionsPage {
         let CatalogRoute::GameVersions { driver, filter } = route else {
             return;
         };
+        let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) else {
+            render_message(frame, area, &t!("catalog.no_versions"));
+            return;
+        };
         let theme = ctx.ui().theme();
         let [filter_area, query_area, body_area] = Layout::vertical([
             Constraint::Length(1),
@@ -151,12 +151,9 @@ impl Page<Services, CatalogRoute> for GameVersionsPage {
         .areas(area);
         super::render_filter_tabs(frame, filter_area, *filter, theme, &mut self.filter_hits);
         if let Some(query) = &self.query {
-            super::render_filter_bar(frame, query_area, query.cursor_display(), theme);
+            super::render_filter_bar(frame, query_area, query, theme);
         }
-        let snapshot = ctx
-            .catalog()
-            .versions(ctx.catalog().drivers()[*driver])
-            .snapshot();
+        let snapshot = ctx.catalog().versions(driver_descriptor).snapshot();
         render_snapshot(
             ctx,
             &snapshot.view(),
@@ -169,6 +166,20 @@ impl Page<Services, CatalogRoute> for GameVersionsPage {
 }
 
 impl GameVersionsPage {
+    fn ensure_loaded(&self, ctx: &Services, route: &CatalogRoute) {
+        let CatalogRoute::GameVersions { driver, .. } = route else {
+            return;
+        };
+        let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) else {
+            return;
+        };
+        let snapshot = ctx.catalog().versions(driver_descriptor).snapshot();
+        let view = snapshot.view();
+        if view.data.is_none() && view.error.is_none() && view.status == SnapshotStatus::Idle {
+            ctx.catalog().load_versions(driver_descriptor);
+        }
+    }
+
     fn activate_selected(
         &self,
         ctx: &Services,
@@ -178,7 +189,9 @@ impl GameVersionsPage {
         let Some(game) = self.selected_game(ctx, driver, filter) else {
             return PageEvent::Handled;
         };
-        let driver_descriptor = ctx.catalog().drivers()[driver];
+        let Some(&driver_descriptor) = ctx.catalog().drivers().get(driver) else {
+            return PageEvent::Handled;
+        };
         if driver_descriptor == VANILLA_DRIVER {
             PageEvent::Navigate(NavAction::Push(CatalogRoute::InstanceName {
                 driver,
@@ -247,10 +260,8 @@ impl GameVersionsPage {
         driver: usize,
         filter: VersionFilter,
     ) -> Option<MinecraftVersionId> {
-        let snapshot = ctx
-            .catalog()
-            .versions(ctx.catalog().drivers()[driver])
-            .snapshot();
+        let &driver_descriptor = ctx.catalog().drivers().get(driver)?;
+        let snapshot = ctx.catalog().versions(driver_descriptor).snapshot();
         let data = snapshot.view().data?;
         let versions = data
             .iter()

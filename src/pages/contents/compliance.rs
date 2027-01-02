@@ -251,7 +251,11 @@ impl ComplianceContent {
                 self.error = None;
                 PageEvent::Handled
             }
-            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+            KeyCode::Enter
+            | KeyCode::Char(' ')
+            | KeyCode::Right
+            | KeyCode::Char('l')
+            | KeyCode::Tab => {
                 self.focus = Focus::Detail(self.default_detail_item());
                 self.error = None;
                 PageEvent::Handled
@@ -370,7 +374,11 @@ impl ComplianceContent {
                 (
                     Style::new(),
                     Style::new(),
-                    Style::new().fg(if checked { theme.success } else { theme.text_dim }),
+                    Style::new().fg(if checked {
+                        theme.success
+                    } else {
+                        theme.text_dim
+                    }),
                     Style::new().fg(theme.text_muted),
                 )
             };
@@ -545,7 +553,8 @@ impl ComplianceContent {
                     component.description.into_owned(),
                     Style::new().fg(theme.text_muted),
                 ),
-            ])),
+            ]))
+            .wrap(Wrap { trim: true }),
             desc_area,
         );
         frame.render_widget(

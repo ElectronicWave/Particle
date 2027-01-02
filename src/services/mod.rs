@@ -7,6 +7,7 @@ use std::{
 };
 
 use elemental::{
+    core::http::SwappableClient,
     launcher::{AccountStore, CapeStore, SkinStore},
     shared::scope::Scope,
 };
@@ -14,10 +15,10 @@ use ratail::{Context, Redraw, SnapshotStatus, Task, TaskCache};
 
 use crate::app::{
     config::{
-        ConfigStore, LauncherConfig, build_launcher, validate_download_config,
-        validate_launch_config,
+        ConfigStore, LauncherConfig, build_http_client_config, build_launcher,
+        validate_download_config, validate_launch_config,
     },
-    logs,
+    lock_mutex, logs,
 };
 use crate::pages::route::Route;
 use crate::t;
@@ -35,16 +36,18 @@ mod runtime;
 mod skin;
 mod ui;
 
+pub use crate::app::launch::{LaunchPhase, LaunchSessionInfo};
 pub use account::{AccountService, AccountState, AccountSummary, AuthorizationState};
 pub use cape::{CapeAccountKind, CapeService, CapeState, OnlineCape};
 pub use catalog::CatalogService;
 pub use config::ConfigService;
 pub use install::{InstallPhase, InstallService, InstallSession, InstallSessionId};
 pub use instance::InstanceService;
-pub use launch::{LaunchOutcome, LaunchService};
+pub use launch::LaunchService;
 pub use runtime::RuntimeService;
 pub use skin::{AccountPreview, PreviewSource, SkinService, SkinState};
-pub use ui::UiService;
+pub(crate) use ui::Notifier;
+pub use ui::{Toast, ToastKind, UiService};
 
 use self::activity::InstanceActivity;
 pub(crate) use self::activity::InstanceLease;
@@ -52,7 +55,7 @@ use self::launcher::LauncherHandle;
 
 const PREVIEW_RETRY_DELAY: Duration = Duration::from_secs(5);
 
-async fn fetch_texture(client: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+async fn fetch_texture(client: &SwappableClient, url: &str) -> anyhow::Result<Vec<u8>> {
     Ok(client
         .get(url)
         .timeout(Duration::from_secs(15))
@@ -73,7 +76,7 @@ impl<K: Eq + Hash + Clone> RetryGate<K> {
 
     fn allow(&self, key: &K) -> bool {
         let now = Instant::now();
-        let mut map = self.0.lock().expect("retry gate lock poisoned");
+        let mut map = lock_mutex(&self.0);
         map.retain(|_, next| *next > now);
         if map.contains_key(key) {
             return false;
@@ -129,38 +132,54 @@ impl Services {
         validate_launch_config(&config)?;
         validate_download_config(&config)?;
         let ui = UiService::new();
-        let launcher = LauncherHandle::new(build_launcher(&config)?);
-        let accounts = Arc::new(AccountStore::open(Scope::Config).await?);
+        let http_client = SwappableClient::new(build_http_client_config(&config)?)?;
+        let launcher = LauncherHandle::new(build_launcher(&config, http_client.clone())?);
+        let accounts = Arc::new(
+            AccountStore::open_with_http_client(Scope::Config, http_client.clone()).await?,
+        );
         let skin_store = Arc::new(SkinStore::open(Scope::Config).await?);
         let cape_store = Arc::new(CapeStore::open(Scope::Config).await?);
         let activity = InstanceActivity::default();
 
-        let config_service =
-            ConfigService::new(config, config_store, launcher.clone(), ui.redraw().clone());
+        let notifier = ui.notifier();
+        let config_service = ConfigService::new(
+            config,
+            config_store,
+            http_client.clone(),
+            launcher.clone(),
+            ui.redraw().clone(),
+            notifier.clone(),
+        );
         let runtimes = RuntimeService::new(config_service.clone(), ui.redraw().clone());
         let skins = Arc::new(SkinService::new(
             skin_store.clone(),
             accounts.clone(),
+            http_client.clone(),
             ui.redraw().clone(),
+            notifier.clone(),
         ));
         let capes = Arc::new(CapeService::new(
             cape_store.clone(),
             accounts.clone(),
+            http_client.clone(),
             ui.redraw().clone(),
+            notifier.clone(),
         ));
         let launch = LaunchService::new(
             accounts.clone(),
             launcher.clone(),
             config_service.clone(),
-            skin_store,
-            cape_store,
+            skin_store.clone(),
+            cape_store.clone(),
             ui.redraw().clone(),
+            notifier.clone(),
             activity.clone(),
         )?;
         let instances = InstanceService::new(
             launcher.clone(),
             config_service.clone(),
             ui.redraw().clone(),
+            notifier.clone(),
             activity.clone(),
             launch.tracker_handle(),
         );
@@ -169,13 +188,18 @@ impl Services {
             config_service.clone(),
             instances.clone(),
             ui.redraw().clone(),
+            notifier.clone(),
             activity,
         );
         let account_service = AccountService::new(
             accounts.clone(),
+            skin_store,
+            cape_store,
             skins.clone(),
             capes.clone(),
+            http_client,
             ui.redraw().clone(),
+            notifier,
         );
         let catalog_service = CatalogService::new(launcher.clone(), ui.redraw());
 
@@ -233,6 +257,14 @@ impl Services {
         &self.launch
     }
 
+    pub fn reload_mirrors(&self) -> Result<(), String> {
+        let active_changed = self.config.reload_mirrors()?;
+        if active_changed {
+            self.catalog.clear();
+        }
+        Ok(())
+    }
+
     pub fn update_config(&self, next: LauncherConfig) -> Result<(), String> {
         let storage_changed = next.storage_root != self.config.snapshot().storage_root;
         if storage_changed && (self.launch.has_running() || self.install.has_running()) {
@@ -245,13 +277,17 @@ impl Services {
         };
         let change = self.config.update(next)?;
         if change.runtime_providers {
-            self.runtimes.load();
+            self.runtimes.refresh();
+        }
+        if change.network_or_mirrors || change.storage_root {
+            self.catalog.clear();
         }
         if change.storage_root
             && let Some(last_launches) = next_last_launches
         {
             self.instances.reset_and_load();
             self.launch.replace_last_launches(last_launches);
+            self.install.clear_finished();
         }
         Ok(())
     }

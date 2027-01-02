@@ -11,18 +11,20 @@ use elemental::{
     core::minecraft::MinecraftVersionId,
     driver::{driver::DriverDescriptor, loader_version::LoaderVersionId},
     infra::downloader::{DownloadProgress, DownloadSession, RetryPolicy},
-    launcher::DriverSpec,
+    launcher::{DriverSpec, PrepareStage},
 };
 use ratail::Redraw;
+use tokio::task::AbortHandle;
 
-use crate::t;
+use crate::{app::lock_mutex, t};
 
 use super::{
     activity::{ActivityConflict, InstanceActivity},
     config::ConfigService,
     instance::InstanceService,
     launcher::LauncherHandle,
-    runtime::options_for,
+    runtime::options_for_instance,
+    ui::Notifier,
 };
 
 type SessionStore = Arc<Mutex<BTreeMap<InstallSessionId, InstallSession>>>;
@@ -35,6 +37,8 @@ pub struct InstallSessionId(u64);
 pub struct InstallSession {
     pub id: InstallSessionId,
     pub instance_name: String,
+    pub spec: Option<DriverSpec>,
+    pub stage: Option<PrepareStage>,
     pub phase: InstallPhase,
     pub progress: DownloadProgress,
 }
@@ -52,6 +56,7 @@ struct InstallControl {
     cancel_requested: bool,
     cancel_error: Option<String>,
     download: Option<DownloadSession>,
+    abort: Option<AbortHandle>,
 }
 
 enum InstallRunResult {
@@ -85,6 +90,10 @@ impl InstallPhase {
     pub fn can_dismiss(&self) -> bool {
         !self.is_running()
     }
+
+    pub fn can_retry(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::Cancelled)
+    }
 }
 
 pub struct InstallService {
@@ -96,6 +105,7 @@ pub struct InstallService {
     controls: ControlStore,
     next_session_id: AtomicU64,
     redraw: Redraw,
+    notifier: Notifier,
 }
 
 impl InstallService {
@@ -104,6 +114,7 @@ impl InstallService {
         config: ConfigService,
         instances: InstanceService,
         redraw: Redraw,
+        notifier: Notifier,
         activity: InstanceActivity,
     ) -> Self {
         Self {
@@ -115,55 +126,52 @@ impl InstallService {
             controls: Arc::new(Mutex::new(BTreeMap::new())),
             next_session_id: AtomicU64::new(0),
             redraw,
+            notifier,
         }
     }
 
     pub fn sessions(&self) -> Vec<InstallSession> {
-        self.sessions
-            .lock()
-            .expect("install sessions lock poisoned")
-            .values()
-            .rev()
-            .cloned()
-            .collect()
-    }
-
-    pub fn latest_session(&self) -> Option<InstallSessionId> {
-        self.sessions
-            .lock()
-            .expect("install sessions lock poisoned")
-            .keys()
-            .next_back()
-            .copied()
+        lock_mutex(&self.sessions).values().rev().cloned().collect()
     }
 
     pub fn is_instance_busy(&self, instance_name: &str) -> bool {
         self.activity.is_installing(instance_name)
             || self.activity.is_launching(instance_name)
-            || self
-                .sessions
-                .lock()
-                .expect("install sessions lock poisoned")
+            || lock_mutex(&self.sessions)
+                .values()
+                .any(|session| session.instance_name == instance_name && session.phase.is_running())
+    }
+
+    pub fn is_installing(&self, instance_name: &str) -> bool {
+        self.activity.is_installing(instance_name)
+            || lock_mutex(&self.sessions)
                 .values()
                 .any(|session| session.instance_name == instance_name && session.phase.is_running())
     }
 
     pub fn has_running(&self) -> bool {
         self.activity.has_installing()
-            || self
-                .sessions
-                .lock()
-                .expect("install sessions lock poisoned")
+            || lock_mutex(&self.sessions)
                 .values()
                 .any(|session| session.phase.is_running())
     }
 
+    pub fn clear_finished(&self) -> usize {
+        let removed = {
+            let mut sessions = lock_mutex(&self.sessions);
+            let before = sessions.len();
+            sessions.retain(|_, session| session.phase.is_running());
+            before.saturating_sub(sessions.len())
+        };
+        if removed > 0 {
+            self.redraw.trigger();
+        }
+        removed
+    }
+
     pub fn dismiss(&self, id: InstallSessionId) -> bool {
         let removed = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .expect("install sessions lock poisoned");
+            let mut sessions = lock_mutex(&self.sessions);
             match sessions.get(&id) {
                 Some(session) if session.phase.can_dismiss() => sessions.remove(&id).is_some(),
                 _ => false,
@@ -175,39 +183,58 @@ impl InstallService {
         removed
     }
 
+    pub fn retry(&self, id: InstallSessionId) -> Option<InstallSessionId> {
+        let (instance_name, spec) = {
+            let sessions = lock_mutex(&self.sessions);
+            let session = sessions.get(&id)?;
+            if !session.phase.can_retry() {
+                return None;
+            }
+            (session.instance_name.clone(), session.spec.clone()?)
+        };
+        self.dismiss(id);
+        Some(self.start_spec(instance_name, spec))
+    }
+
     pub fn cancel(&self, id: InstallSessionId) -> bool {
-        let download = {
-            let mut sessions = self
-                .sessions
-                .lock()
-                .expect("install sessions lock poisoned");
+        let (download, abort) = {
+            let mut sessions = lock_mutex(&self.sessions);
             let Some(session) = sessions.get_mut(&id) else {
                 return false;
             };
             if !session.phase.is_active() {
                 return false;
             }
-            let mut controls = self
-                .controls
-                .lock()
-                .expect("install controls lock poisoned");
+            let mut controls = lock_mutex(&self.controls);
             let Some(control) = controls.get_mut(&id) else {
                 return false;
             };
             control.cancel_requested = true;
             session.phase = InstallPhase::Cancelling;
-            control.download.take()
+            (control.download.take(), control.abort.clone())
         };
-        if let Some(download) = download {
-            let controls = self.controls.clone();
-            let redraw = self.redraw.clone();
-            tokio::spawn(async move {
+
+        let controls = self.controls.clone();
+        let sessions = self.sessions.clone();
+        let instances = self.instances.clone();
+        let redraw = self.redraw.clone();
+        tokio::spawn(async move {
+            if let Some(download) = download {
                 if let Err(error) = download.cancel().await {
                     set_cancel_error(&controls, id, format!("{error:#}"));
                 }
-                redraw.trigger();
-            });
-        }
+            } else if let Some(abort) = abort {
+                abort.abort();
+                update_session(&sessions, id, |session| {
+                    if session.phase.is_running() {
+                        session.phase = InstallPhase::Cancelled;
+                    }
+                });
+                remove_control(&controls, id);
+                instances.refresh();
+            }
+            redraw.trigger();
+        });
         self.redraw.trigger();
         true
     }
@@ -219,10 +246,27 @@ impl InstallService {
         game_version: MinecraftVersionId,
         loader_version: Option<LoaderVersionId>,
     ) -> InstallSessionId {
-        if let Some(id) = self
-            .sessions
-            .lock()
-            .expect("install sessions lock poisoned")
+        let spec = match DriverSpec::from_descriptor(driver, game_version, loader_version) {
+            Ok(spec) => spec,
+            Err(error) => {
+                let id = InstallSessionId(self.next_session_id.fetch_add(1, Ordering::Relaxed));
+                self.insert_session(InstallSession {
+                    id,
+                    instance_name,
+                    spec: None,
+                    stage: None,
+                    phase: InstallPhase::Failed(format!("{:#}", anyhow::Error::new(error))),
+                    progress: DownloadProgress::default(),
+                });
+                self.redraw.trigger();
+                return id;
+            }
+        };
+        self.start_spec(instance_name, spec)
+    }
+
+    pub fn start_spec(&self, instance_name: String, spec: DriverSpec) -> InstallSessionId {
+        if let Some(id) = lock_mutex(&self.sessions)
             .values()
             .find(|session| session.instance_name == instance_name && session.phase.is_running())
             .map(|session| session.id)
@@ -236,6 +280,8 @@ impl InstallService {
                 self.insert_session(InstallSession {
                     id,
                     instance_name: instance_name.clone(),
+                    spec: Some(spec),
+                    stage: None,
                     phase: InstallPhase::Failed(
                         t!("instances.already_running", instance = instance_name).into_owned(),
                     ),
@@ -248,6 +294,8 @@ impl InstallService {
                 self.insert_session(InstallSession {
                     id,
                     instance_name: instance_name.clone(),
+                    spec: Some(spec),
+                    stage: None,
                     phase: InstallPhase::Failed(
                         t!("instances.busy", instance = instance_name).into_owned(),
                     ),
@@ -261,25 +309,14 @@ impl InstallService {
             self.insert_session(InstallSession {
                 id,
                 instance_name,
+                spec: Some(spec),
+                stage: None,
                 phase: InstallPhase::Failed(t!("compliance.eula_required").into_owned()),
                 progress: DownloadProgress::default(),
             });
             self.redraw.trigger();
             return id;
         }
-        let spec = match DriverSpec::from_descriptor(driver, game_version, loader_version) {
-            Ok(spec) => spec,
-            Err(error) => {
-                self.insert_session(InstallSession {
-                    id,
-                    instance_name,
-                    phase: InstallPhase::Failed(format!("{:#}", anyhow::Error::new(error))),
-                    progress: DownloadProgress::default(),
-                });
-                self.redraw.trigger();
-                return id;
-            }
-        };
 
         let config = self.config.snapshot();
         let parallelism = config.download_parallelism;
@@ -293,28 +330,30 @@ impl InstallService {
         let controls = self.controls.clone();
         let redraw = self.redraw.clone();
 
-        self.controls
-            .lock()
-            .expect("install controls lock poisoned")
-            .insert(
-                id,
-                InstallControl {
-                    cancel_requested: false,
-                    cancel_error: None,
-                    download: None,
-                },
-            );
+        lock_mutex(&self.controls).insert(
+            id,
+            InstallControl {
+                cancel_requested: false,
+                cancel_error: None,
+                download: None,
+                abort: None,
+            },
+        );
         self.insert_session(InstallSession {
             id,
             instance_name: instance_name.clone(),
+            spec: Some(spec.clone()),
+            stage: Some(PrepareStage::ResolvingMetadata),
             phase: InstallPhase::Preparing,
             progress: DownloadProgress::default(),
         });
         self.redraw.trigger();
 
         let instances = self.instances.clone();
-
-        tokio::spawn(async move {
+        let task_controls = controls.clone();
+        let notifier = self.notifier.clone();
+        let finish_name = instance_name.clone();
+        let handle = tokio::spawn(async move {
             let _lease = lease;
             let result = run_install(InstallJob {
                 launcher,
@@ -324,23 +363,33 @@ impl InstallService {
                 instance_name,
                 spec,
                 sessions: sessions.clone(),
-                controls: controls.clone(),
+                controls: task_controls.clone(),
                 redraw: redraw.clone(),
                 id,
             })
             .await;
-            finish_install(&sessions, &controls, &redraw, &instances, id, result);
-            remove_control(&controls, id);
+            finish_install(
+                &sessions,
+                &task_controls,
+                &redraw,
+                &notifier,
+                &instances,
+                id,
+                &finish_name,
+                result,
+            );
+            remove_control(&task_controls, id);
         });
+
+        if let Some(control) = lock_mutex(&controls).get_mut(&id) {
+            control.abort = Some(handle.abort_handle());
+        }
 
         id
     }
 
     fn insert_session(&self, session: InstallSession) {
-        self.sessions
-            .lock()
-            .expect("install sessions lock poisoned")
-            .insert(session.id, session);
+        lock_mutex(&self.sessions).insert(session.id, session);
     }
 }
 
@@ -357,7 +406,7 @@ async fn run_install(job: InstallJob) -> InstallRunResult {
         redraw,
         id,
     } = job;
-    let runtime = match options_for(&config, Some(&instance_name)).await {
+    let runtime = match options_for_instance(&config, Some(&instance_name)).await {
         Ok(runtime) => runtime,
         Err(error) => return InstallRunResult::Failed(format!("{error:#}")),
     };
@@ -367,7 +416,8 @@ async fn run_install(job: InstallJob) -> InstallRunResult {
     }
 
     let session = match launcher
-        .downloader()
+        .env()
+        .downloader
         .session(format!("prepare {instance_name}"))
         .parallelism(parallelism)
         .retry(retry_policy)
@@ -399,11 +449,20 @@ async fn run_install(job: InstallJob) -> InstallRunResult {
         }
     });
 
+    let stage_sessions = sessions.clone();
+    let stage_redraw = redraw.clone();
     let result = launcher
         .scope()
         .session(session)
         .runtime_options(&runtime)
-        .prepare_instance(instance_name, spec)
+        .prepare_instance_with_stage(instance_name, spec, move |stage| {
+            update_session(&stage_sessions, id, |session| {
+                if session.phase.is_running() {
+                    session.stage = Some(stage.clone());
+                }
+            });
+            stage_redraw.trigger();
+        })
         .await;
     monitor.abort();
     remove_download(&controls, id);
@@ -415,17 +474,18 @@ async fn run_install(job: InstallJob) -> InstallRunResult {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_install(
     sessions: &SessionStore,
     controls: &ControlStore,
     redraw: &Redraw,
+    notifier: &Notifier,
     instances: &InstanceService,
     id: InstallSessionId,
+    instance_name: &str,
     result: InstallRunResult,
 ) {
-    let cancel_error = controls
-        .lock()
-        .expect("install controls lock poisoned")
+    let cancel_error = lock_mutex(controls)
         .get(&id)
         .and_then(|control| control.cancel_error.clone());
     let phase = match result {
@@ -443,28 +503,33 @@ fn finish_install(
             })
         }
     };
-    let installed = matches!(phase, InstallPhase::Done);
-    update_session(sessions, id, |session| session.phase = phase);
-    if installed {
-        let _ = instances.load();
+    match &phase {
+        InstallPhase::Done => {
+            notifier.success(t!("downloads.done", instance = instance_name).into_owned());
+        }
+        InstallPhase::Failed(error) => {
+            notifier.error(format!("{}: {error}", t!("downloads.failed")));
+        }
+        _ => {}
     }
+    update_session(sessions, id, |session| {
+        if matches!(phase, InstallPhase::Done) {
+            session.stage = Some(PrepareStage::Ready);
+        }
+        session.phase = phase;
+    });
+    instances.refresh();
     redraw.trigger();
 }
 
 fn is_cancel_requested(controls: &ControlStore, id: InstallSessionId) -> bool {
-    controls
-        .lock()
-        .expect("install controls lock poisoned")
+    lock_mutex(controls)
         .get(&id)
         .is_some_and(|control| control.cancel_requested)
 }
 
 fn set_cancel_error(controls: &ControlStore, id: InstallSessionId, message: String) {
-    if let Some(control) = controls
-        .lock()
-        .expect("install controls lock poisoned")
-        .get_mut(&id)
-    {
+    if let Some(control) = lock_mutex(controls).get_mut(&id) {
         control.cancel_error = Some(format!("failed to cancel download: {message}"));
     }
 }
@@ -474,7 +539,7 @@ fn register_download(
     id: InstallSessionId,
     download: DownloadSession,
 ) -> bool {
-    let mut controls = controls.lock().expect("install controls lock poisoned");
+    let mut controls = lock_mutex(controls);
     let Some(control) = controls.get_mut(&id) else {
         return false;
     };
@@ -486,20 +551,13 @@ fn register_download(
 }
 
 fn remove_download(controls: &ControlStore, id: InstallSessionId) {
-    if let Some(control) = controls
-        .lock()
-        .expect("install controls lock poisoned")
-        .get_mut(&id)
-    {
+    if let Some(control) = lock_mutex(controls).get_mut(&id) {
         control.download = None;
     }
 }
 
 fn remove_control(controls: &ControlStore, id: InstallSessionId) {
-    controls
-        .lock()
-        .expect("install controls lock poisoned")
-        .remove(&id);
+    lock_mutex(controls).remove(&id);
 }
 
 fn update_session(
@@ -507,9 +565,7 @@ fn update_session(
     id: InstallSessionId,
     update: impl FnOnce(&mut InstallSession),
 ) {
-    if let Ok(mut sessions) = sessions.lock()
-        && let Some(session) = sessions.get_mut(&id)
-    {
+    if let Some(session) = lock_mutex(sessions).get_mut(&id) {
         update(session);
     }
 }

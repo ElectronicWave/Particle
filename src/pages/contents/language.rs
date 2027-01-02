@@ -41,7 +41,7 @@ pub struct LanguageContent {
 impl Default for LanguageContent {
     fn default() -> Self {
         Self {
-            list: ListSelection::wrap(0).with_click_activation(ClickActivation::SingleClick),
+            list: ListSelection::wrap(0).with_click_activation(ClickActivation::Single),
             focus: Focus::List,
             hits: HitMap::new(),
             error: None,
@@ -267,13 +267,24 @@ impl Page<Services> for LanguageContent {
 
 impl LanguageContent {
     fn apply_selection(&mut self, ctx: &Services) {
-        match self.save_selected_language(ctx) {
+        match self.preview_selected_language() {
             Ok(()) => {
                 self.error = None;
                 ctx.redraw().trigger();
             }
             Err(error) => self.error = Some(error),
         }
+    }
+
+    fn preview_selected_language(&self) -> Result<(), String> {
+        let locales = i18n::available_locales();
+        let Some(locale) = locales.get(self.list.index()) else {
+            return Ok(());
+        };
+        if i18n::current_locale() != locale.code {
+            i18n::set_locale(&locale.code).map_err(|error| format!("{error:#}"))?;
+        }
+        Ok(())
     }
 
     fn confirm(&mut self, ctx: &Services) -> PageEvent<Route> {

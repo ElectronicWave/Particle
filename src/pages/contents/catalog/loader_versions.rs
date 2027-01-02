@@ -33,7 +33,7 @@ pub(super) struct LoaderVersionsPage {
 impl Default for LoaderVersionsPage {
     fn default() -> Self {
         Self {
-            loaders: ListSelection::clamp().with_click_activation(ClickActivation::ReselectClick),
+            loaders: ListSelection::clamp().with_click_activation(ClickActivation::Reselect),
             selected: None,
             header_hits: HitMap::new(),
             query: None,
@@ -43,20 +43,11 @@ impl Default for LoaderVersionsPage {
 
 impl Page<Services, CatalogRoute> for LoaderVersionsPage {
     fn init(&mut self, ctx: &Services, route: &CatalogRoute) {
-        let CatalogRoute::LoaderVersions { driver, game, .. } = route else {
-            return;
-        };
-        let driver = ctx.catalog().drivers()[*driver];
-        if ctx
-            .catalog()
-            .loader_versions(driver, game)
-            .snapshot()
-            .view()
-            .data
-            .is_none()
-        {
-            ctx.catalog().load_loader_versions(driver, game.clone());
-        }
+        self.ensure_loaded(ctx, route);
+    }
+
+    fn resume(&mut self, ctx: &Services, route: &CatalogRoute) {
+        self.ensure_loaded(ctx, route);
     }
 
     fn on_input(
@@ -76,30 +67,24 @@ impl Page<Services, CatalogRoute> for LoaderVersionsPage {
         }
 
         if let Some(query) = self.query.as_mut() {
-            if let Some(key) = input.key()
-                && key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            {
-                return PageEvent::Ignored;
-            }
-            match self.loaders.handle_input(&input) {
-                ListAction::Changed => return PageEvent::Handled,
-                ListAction::Activate(_) => return self.activate_selected(ctx, *driver, game),
-                ListAction::Ignored => {}
-            }
-            return match query.handle_input(&input) {
+            match query.handle_input(&input) {
                 EditEvent::Changed => {
                     self.loaders.select(Some(0));
-                    PageEvent::Handled
+                    return PageEvent::Handled;
                 }
-                EditEvent::Submit => self.activate_selected(ctx, *driver, game),
+                EditEvent::Moved => return PageEvent::Handled,
+                EditEvent::Submit => return self.activate_selected(ctx, *driver, game),
                 EditEvent::Cancel => {
                     self.query = None;
                     self.loaders.select(Some(0));
-                    PageEvent::Handled
+                    return PageEvent::Handled;
                 }
-                EditEvent::Unhandled => PageEvent::Ignored,
+                EditEvent::Unhandled => {}
+            }
+            return match self.loaders.handle_input(&input) {
+                ListAction::Changed => PageEvent::Handled,
+                ListAction::Activate(_) => self.activate_selected(ctx, *driver, game),
+                ListAction::Ignored => PageEvent::Ignored,
             };
         }
 
@@ -108,6 +93,18 @@ impl Page<Services, CatalogRoute> for LoaderVersionsPage {
         }
         if input == InputEvent::Key(KeyChord::char('/')) {
             self.query = Some(TextEdit::new(String::new()));
+            return PageEvent::Handled;
+        }
+        if let Some(key) = input.key()
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && key.code == KeyCode::Char('r')
+        {
+            if let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) {
+                ctx.catalog()
+                    .refresh_loader_versions(driver_descriptor, game.clone());
+            }
             return PageEvent::Handled;
         }
         match self.loaders.handle_input(&input) {
@@ -130,6 +127,10 @@ impl Page<Services, CatalogRoute> for LoaderVersionsPage {
         let CatalogRoute::LoaderVersions { driver, game, .. } = route else {
             return;
         };
+        let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) else {
+            render_message(frame, area, &t!("catalog.no_loader_versions"));
+            return;
+        };
         let theme = ctx.ui().theme();
         let [header_area, query_area, body_area] = Layout::vertical([
             Constraint::Length(1),
@@ -146,19 +147,25 @@ impl Page<Services, CatalogRoute> for LoaderVersionsPage {
             &mut self.header_hits,
         );
         if let Some(query) = &self.query {
-            super::render_filter_bar(frame, query_area, query.cursor_display(), theme);
+            super::render_filter_bar(frame, query_area, query, theme);
         }
 
         let snapshot = ctx
             .catalog()
-            .loader_versions(ctx.catalog().drivers()[*driver], game)
+            .loader_versions(driver_descriptor, game)
             .snapshot();
         let view = snapshot.view();
         match (view.data, view.error) {
             (Some(data), Some(error)) => {
                 let [error_area, list_area] =
+                    Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(body_area);
+                render_message(frame, error_area, &loader_error_message(error));
+                self.render_list(data, frame, list_area, theme);
+            }
+            (Some(data), None) if view.status == SnapshotStatus::Loading => {
+                let [loading_area, list_area] =
                     Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(body_area);
-                render_message(frame, error_area, &t!("common.error", error = error));
+                render_loading(ctx, frame, loading_area, &t!("common.loading"));
                 self.render_list(data, frame, list_area, theme);
             }
             (Some(data), None) => self.render_list(data, frame, body_area, theme),
@@ -172,6 +179,23 @@ impl Page<Services, CatalogRoute> for LoaderVersionsPage {
 }
 
 impl LoaderVersionsPage {
+    fn ensure_loaded(&self, ctx: &Services, route: &CatalogRoute) {
+        let CatalogRoute::LoaderVersions { driver, game, .. } = route else {
+            return;
+        };
+        let Some(&driver_descriptor) = ctx.catalog().drivers().get(*driver) else {
+            return;
+        };
+        let snapshot = ctx
+            .catalog()
+            .loader_versions(driver_descriptor, game)
+            .snapshot();
+        let view = snapshot.view();
+        if view.data.is_none() && view.error.is_none() && view.status == SnapshotStatus::Idle {
+            ctx.catalog()
+                .load_loader_versions(driver_descriptor, game.clone());
+        }
+    }
     fn activate_selected(
         &mut self,
         ctx: &Services,
@@ -240,9 +264,10 @@ impl LoaderVersionsPage {
         driver: usize,
         game: &MinecraftVersionId,
     ) -> Option<LoaderVersionId> {
+        let &driver_descriptor = ctx.catalog().drivers().get(driver)?;
         let snapshot = ctx
             .catalog()
-            .loader_versions(ctx.catalog().drivers()[driver], game)
+            .loader_versions(driver_descriptor, game)
             .snapshot();
         let data = snapshot.view().data?;
         let filtered = data

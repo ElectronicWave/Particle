@@ -61,6 +61,34 @@ pub fn translate(key: &str) -> std::borrow::Cow<'static, str> {
     catalog().lookup(key)
 }
 
+/// Returns the translation for `key` with named placeholders substituted in a single pass.
+pub fn translate_args(
+    key: &str,
+    args: &[(&str, &dyn std::fmt::Display)],
+) -> std::borrow::Cow<'static, str> {
+    let template = translate(key);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template.as_ref();
+    while let Some(start) = rest.find("%{") {
+        out.push_str(&rest[..start]);
+        let after_prefix = &rest[start..];
+        let Some(end_offset) = after_prefix.find('}') else {
+            out.push_str(after_prefix);
+            return std::borrow::Cow::Owned(out);
+        };
+        let token = &after_prefix[..=end_offset];
+        if let Some((_, value)) = args.iter().find(|(placeholder, _)| *placeholder == token) {
+            use std::fmt::Write;
+            let _ = write!(out, "{value}");
+        } else {
+            out.push_str(token);
+        }
+        rest = &after_prefix[end_offset + 1..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 /// Returns the translation for `key`, or `None` when no locale defines it.
 pub fn try_translate(key: &str) -> Option<std::borrow::Cow<'static, str>> {
     catalog().find(key).map(std::borrow::Cow::Borrowed)
@@ -167,28 +195,25 @@ fn load_extensions(translations: &mut BTreeMap<String, BTreeMap<String, String>>
         return Ok(());
     };
 
-    let entries = fs::read_dir(&directory)
-        .with_context(|| format!("failed to read locales directory: {}", directory.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| {
-            format!("failed to read locales directory: {}", directory.display())
-        })?;
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some(LOCALE_EXTENSION) {
             continue;
         }
-
-        let locale = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .with_context(|| format!("locale file name is not valid UTF-8: {}", path.display()))?;
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read locale file: {}", path.display()))?;
-        let messages = parse_locale(&source, &path.display().to_string())?;
-        translations
-            .entry(locale.to_owned())
-            .or_default()
-            .extend(messages);
+        let Some(raw_locale) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Ok(source) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(messages) = parse_locale(&source, &path.display().to_string()) else {
+            continue;
+        };
+        let locale = normalize_locale(raw_locale);
+        translations.entry(locale).or_default().extend(messages);
     }
     Ok(())
 }
@@ -237,10 +262,10 @@ fn requested_locale(preferred: Option<&str>) -> Option<String> {
         return Some(preferred.to_owned());
     }
     // `PARTICLE_LANG` accepts the same BCP-47 tags as the system locale.
-    if let Ok(value) = std::env::var("PARTICLE_LANG") {
-        if !value.is_empty() {
-            return Some(value);
-        }
+    if let Ok(value) = std::env::var("PARTICLE_LANG")
+        && !value.is_empty()
+    {
+        return Some(value);
     }
     sys_locale::get_locale()
 }
@@ -291,13 +316,31 @@ macro_rules! t {
     ($key:expr) => {
         $crate::i18n::translate($key)
     };
-    ($key:expr, $($name:ident = $value:expr),+ $(,)?) => {{
-        let mut text = $crate::i18n::translate($key).into_owned();
-        $(
-            let placeholder = concat!("%{", stringify!($name), "}");
-            text = text.replace(placeholder, &format!("{}", $value));
-        )+
-        let result: std::borrow::Cow<'static, str> = std::borrow::Cow::Owned(text);
-        result
-    }};
+    ($key:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::i18n::translate_args(
+            $key,
+            &[$((concat!("%{", stringify!($name), "}"), &($value) as &dyn std::fmt::Display)),+],
+        )
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translate_args_performs_single_pass_substitution() {
+        let _ = init(Some("en-US"));
+        // Even if the first argument contains `%{executable}`, single-pass substitution
+        // must not re-expand it with the second argument.
+        let rendered = translate_args(
+            "instances.launched",
+            &[
+                ("%{instance}", &"%{executable}"),
+                ("%{executable}", &"/usr/bin/java"),
+            ],
+        );
+        assert!(rendered.contains("%{executable}"));
+        assert!(rendered.contains("/usr/bin/java"));
+    }
 }

@@ -7,9 +7,9 @@ use ratatui::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickActivation {
-    DoubleClick,
-    ReselectClick,
-    SingleClick,
+    Double,
+    Reselect,
+    Single,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +26,6 @@ enum Boundary {
 }
 
 /// Selection state shared by list-backed screens.
-///
-/// Clamped lists rely on ratatui's deferred bounds handling. Wrapped lists
-/// refresh their row count with [`ListSelection::set_len`] when data changes.
 #[derive(Debug, Clone, Copy)]
 pub struct ListSelection {
     state: ListState,
@@ -49,7 +46,7 @@ impl ListSelection {
         Self {
             state: ListState::default().with_selected(Some(0)),
             boundary: Boundary::Clamp,
-            click_activation: ClickActivation::DoubleClick,
+            click_activation: ClickActivation::Double,
             area: Rect::ZERO,
             rendered_len: 0,
         }
@@ -59,7 +56,7 @@ impl ListSelection {
         Self {
             state: ListState::default().with_selected(Some(selected)),
             boundary: Boundary::Wrap { len: 0 },
-            click_activation: ClickActivation::DoubleClick,
+            click_activation: ClickActivation::Double,
             area: Rect::ZERO,
             rendered_len: 0,
         }
@@ -72,7 +69,7 @@ impl ListSelection {
 
     pub fn set_area(&mut self, area: Rect, len: usize) {
         self.area = area;
-        self.rendered_len = len;
+        self.set_len(len);
     }
 
     pub fn clear_area(&mut self) {
@@ -106,7 +103,7 @@ impl ListSelection {
         self.state.select(selected);
     }
 
-    /// Updates the wrapped row count and keeps the selection inside it.
+    /// Updates the row count and keeps the selection in bounds.
     pub fn set_len(&mut self, len: usize) {
         self.rendered_len = len;
         if let Boundary::Wrap { len: wrap_len } = &mut self.boundary {
@@ -123,29 +120,44 @@ impl ListSelection {
     pub fn next(&mut self) {
         match self.boundary {
             Boundary::Wrap { .. } => self.step(true),
-            Boundary::Clamp => self.state.select_next(),
+            Boundary::Clamp => {
+                if self.rendered_len == 0 {
+                    self.state.select(None);
+                } else {
+                    let next = self.index().saturating_add(1).min(self.rendered_len - 1);
+                    self.state.select(Some(next));
+                }
+            }
         }
     }
 
     pub fn previous(&mut self) {
         match self.boundary {
             Boundary::Wrap { .. } => self.step(false),
-            Boundary::Clamp => self.state.select_previous(),
+            Boundary::Clamp => {
+                if self.rendered_len == 0 {
+                    self.state.select(None);
+                } else {
+                    let prev = self.index().saturating_sub(1);
+                    self.state.select(Some(prev));
+                }
+            }
         }
     }
 
     pub fn first(&mut self) {
-        match self.boundary {
-            Boundary::Wrap { len: 0 } => self.state.select(None),
-            _ => self.state.select_first(),
+        if self.rendered_len == 0 {
+            self.state.select(None);
+        } else {
+            self.state.select(Some(0));
         }
     }
 
     pub fn last(&mut self) {
-        match self.boundary {
-            Boundary::Wrap { len } if len > 0 => self.state.select(Some(len - 1)),
-            Boundary::Wrap { .. } => self.state.select(None),
-            Boundary::Clamp => self.state.select_last(),
+        if self.rendered_len == 0 {
+            self.state.select(None);
+        } else {
+            self.state.select(Some(self.rendered_len - 1));
         }
     }
 
@@ -194,11 +206,24 @@ impl ListSelection {
                 {
                     return ListAction::Ignored;
                 }
+                match key.code {
+                    KeyCode::Char('j') => {
+                        self.next();
+                        return ListAction::Changed;
+                    }
+                    KeyCode::Char('k') => {
+                        self.previous();
+                        return ListAction::Changed;
+                    }
+                    _ => {}
+                }
                 if self.handle_key(key.code) {
                     return ListAction::Changed;
                 }
                 if key.code == KeyCode::Enter
+                    && self.rendered_len > 0
                     && let Some(index) = self.selected()
+                    && index < self.rendered_len
                 {
                     return ListAction::Activate(index);
                 }
@@ -224,11 +249,11 @@ impl ListSelection {
                         let was_selected = self.selected() == Some(index);
                         self.select(Some(index));
                         match self.click_activation {
-                            ClickActivation::SingleClick => ListAction::Activate(index),
-                            ClickActivation::ReselectClick if was_selected => {
+                            ClickActivation::Single => ListAction::Activate(index),
+                            ClickActivation::Reselect if was_selected => {
                                 ListAction::Activate(index)
                             }
-                            ClickActivation::ReselectClick | ClickActivation::DoubleClick => {
+                            ClickActivation::Reselect | ClickActivation::Double => {
                                 ListAction::Changed
                             }
                         }

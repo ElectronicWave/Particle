@@ -15,13 +15,19 @@ pub enum OnboardingRoute {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub enum SettingsTab {
+    General = 0,
+    Runtime = 2,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum ShellRoute {
     Home,
     Instances,
     Catalog,
     Downloads,
     Accounts,
-    Settings,
+    Settings(Option<SettingsTab>),
 }
 
 const SHELL_ROUTES: [ShellRoute; 6] = [
@@ -30,7 +36,7 @@ const SHELL_ROUTES: [ShellRoute; 6] = [
     ShellRoute::Catalog,
     ShellRoute::Downloads,
     ShellRoute::Accounts,
-    ShellRoute::Settings,
+    ShellRoute::Settings(None),
 ];
 
 impl ShellRoute {
@@ -45,7 +51,7 @@ impl ShellRoute {
             Self::Catalog => 2,
             Self::Downloads => 3,
             Self::Accounts => 4,
-            Self::Settings => 5,
+            Self::Settings(_) => 5,
         }
     }
 
@@ -56,7 +62,7 @@ impl ShellRoute {
             Self::Catalog => t!("nav.catalog"),
             Self::Downloads => t!("nav.downloads"),
             Self::Accounts => t!("nav.accounts"),
-            Self::Settings => t!("nav.settings"),
+            Self::Settings(_) => t!("nav.settings"),
         }
     }
 

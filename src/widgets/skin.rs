@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use elemental::core::auth::texture::SkinModel;
+use elemental::core::auth::texture::{SkinModel, SkinPixels};
 
 use crate::widgets::png::{PngImage, Rgba};
 
@@ -23,7 +23,7 @@ struct SkinTexture {
 
 impl SkinTexture {
     fn from_png(bytes: &[u8]) -> Result<Self> {
-        let (width, height) = png_dimensions(bytes)?;
+        let (width, height) = PngImage::dimensions(bytes).context("read skin PNG header")?;
         if width != u32::from(TEXTURE_WIDTH)
             || (height != u32::from(TEXTURE_HEIGHT) && height != u32::from(TEXTURE_WIDTH))
         {
@@ -42,17 +42,22 @@ impl SkinTexture {
     }
 }
 
-fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
-    let decoder = ::png::Decoder::new(std::io::Cursor::new(bytes));
-    let reader = decoder.read_info().context("read skin PNG header")?;
-    let info = reader.info();
-    Ok((info.width, info.height))
-}
-
 /// Maps skin texture regions into a standalone raster image.
 pub struct SkinPreview;
 
 impl SkinPreview {
+    /// Validates a skin PNG (64x32 or 64x64) and infers its Classic/Slim model.
+    pub fn infer_model(bytes: &[u8]) -> Result<SkinModel> {
+        let texture = SkinTexture::from_png(bytes)?;
+        let rgba = texture.image.to_rgba_bytes();
+        let pixels = SkinPixels {
+            width: texture.image.width(),
+            height: texture.image.height(),
+            rgba: &rgba,
+        };
+        Ok(SkinModel::infer(pixels).unwrap_or(SkinModel::Classic))
+    }
+
     pub fn from_path(path: &Path, model: SkinModel, view: SkinView) -> Result<PngImage> {
         let bytes = std::fs::read(path)
             .with_context(|| format!("read skin PNG from {}", path.display()))?;
@@ -61,10 +66,10 @@ impl SkinPreview {
 
     pub fn from_png(bytes: &[u8], model: SkinModel, view: SkinView) -> Result<PngImage> {
         let texture = SkinTexture::from_png(bytes)?;
-        match view {
+        Ok(match view {
             SkinView::Full => Self::compose_full(&texture, model),
-            SkinView::Head => Ok(Self::compose_head(&texture)),
-        }
+            SkinView::Head => Self::compose_head(&texture),
+        })
     }
 
     fn compose_head(texture: &SkinTexture) -> PngImage {
@@ -83,7 +88,7 @@ impl SkinPreview {
         image
     }
 
-    fn compose_full(texture: &SkinTexture, model: SkinModel) -> Result<PngImage> {
+    fn compose_full(texture: &SkinTexture, model: SkinModel) -> PngImage {
         let arm_width = match model {
             SkinModel::Classic => 4,
             SkinModel::Slim => 3,
@@ -176,7 +181,7 @@ impl SkinPreview {
             },
         );
 
-        Ok(image)
+        image
     }
 }
 
@@ -207,5 +212,49 @@ fn draw_part(image: &mut PngImage, texture: &SkinTexture, part: Part) {
                 image.set_pixel(target_x, target_y, pixel);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(rgba).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn infer_model_detects_classic_vs_slim_and_rejects_bad_size() {
+        let classic_rgba: Vec<u8> = [120u8, 80, 60, 255].repeat(64 * 64);
+        let classic_png = encode_rgba_png(64, 64, &classic_rgba);
+        assert_eq!(
+            SkinPreview::infer_model(&classic_png).unwrap(),
+            SkinModel::Classic
+        );
+
+        let mut slim_rgba = classic_rgba;
+        // Clear the outer 2 columns of the right arm (x = 54..56, y = 20..32) for Slim.
+        for y in 20..32 {
+            for x in 54..56 {
+                let idx = (y * 64 + x) * 4;
+                slim_rgba[idx + 3] = 0;
+            }
+        }
+        let slim_png = encode_rgba_png(64, 64, &slim_rgba);
+        assert_eq!(
+            SkinPreview::infer_model(&slim_png).unwrap(),
+            SkinModel::Slim
+        );
+
+        let bad_png = encode_rgba_png(32, 32, &[120u8, 80, 60, 255].repeat(32 * 32));
+        assert!(SkinPreview::infer_model(&bad_png).is_err());
     }
 }
