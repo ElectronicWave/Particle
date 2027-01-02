@@ -1,6 +1,6 @@
 mod downloads;
 mod general;
-mod launch;
+pub(crate) mod launch;
 mod pane;
 mod runtime;
 
@@ -11,10 +11,10 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::Line,
-    widgets::Paragraph,
+    widgets::{Paragraph, Wrap},
 };
 
-use crate::pages::route::ShellRoute;
+use crate::pages::route::{SettingsTab, ShellRoute};
 use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
@@ -44,9 +44,26 @@ impl Default for SettingsContent {
     }
 }
 
-impl Page<Services, ShellRoute> for SettingsContent {
-    fn init(&mut self, ctx: &Services, _route: &ShellRoute) {
+impl SettingsContent {
+    pub fn select_tab(&mut self, ctx: &Services, tab: SettingsTab) {
+        let index = (tab as usize).min(self.panes.len().saturating_sub(1));
+        self.active = index;
         self.panes[self.active].init(ctx);
+    }
+}
+
+impl Page<Services, ShellRoute> for SettingsContent {
+    fn init(&mut self, ctx: &Services, route: &ShellRoute) {
+        if let ShellRoute::Settings(Some(tab)) = *route {
+            self.active = (tab as usize).min(self.panes.len().saturating_sub(1));
+        }
+        self.panes[self.active].init(ctx);
+    }
+
+    fn resume(&mut self, ctx: &Services, route: &ShellRoute) {
+        if let ShellRoute::Settings(Some(tab)) = *route {
+            self.select_tab(ctx, tab);
+        }
     }
 
     fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
@@ -70,10 +87,19 @@ impl Page<Services, ShellRoute> for SettingsContent {
         frame.render_widget(tabs, tabs_area);
 
         let pane = &mut self.panes[self.active];
-        let status = pane
-            .status(ctx, theme)
-            .unwrap_or_else(|| default_status(ctx, theme));
-        frame.render_widget(Paragraph::new(status), status_area);
+        let status = if let Some(save_error) = ctx.config().error() {
+            Line::styled(
+                t!("settings.save_failed", error = save_error),
+                Style::new().fg(theme.danger),
+            )
+        } else {
+            pane.status(ctx, theme)
+                .unwrap_or_else(|| default_status(theme))
+        };
+        frame.render_widget(
+            Paragraph::new(status).wrap(Wrap { trim: true }),
+            status_area,
+        );
 
         pane.render(
             ctx,
@@ -138,13 +164,6 @@ impl Page<Services, ShellRoute> for SettingsContent {
     }
 }
 
-fn default_status(ctx: &Services, theme: Theme) -> Line<'static> {
-    if let Some(error) = ctx.config().error() {
-        return Line::styled(
-            t!("settings.save_failed", error = error),
-            Style::new().fg(theme.danger),
-        );
-    }
-
+fn default_status(theme: Theme) -> Line<'static> {
     Line::styled(t!("settings.saved"), Style::new().fg(theme.text_dim))
 }

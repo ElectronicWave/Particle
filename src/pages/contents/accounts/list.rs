@@ -14,13 +14,14 @@ use ratail::{
 };
 use ratatui::{
     Frame,
-    crossterm::event::KeyCode,
+    crossterm::event::{KeyCode, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{List, ListItem, Paragraph},
+    widgets::{List, ListItem, Paragraph, Wrap},
 };
 
+use crate::app::shell::open_url;
 use crate::pages::content::{render_loading, render_message, render_snapshot};
 use crate::services::{
     AccountPreview, AccountState, AccountSummary, AuthorizationState, PreviewSource, Services,
@@ -105,6 +106,40 @@ impl AccountsListPage {
     }
 
     fn start_authorizer(
+        &mut self,
+        ctx: &Services,
+        modals: &mut ModalHost<Services, Self, AccountRoute>,
+        kind: AuthorizerKind,
+    ) -> PageEvent<AccountRoute> {
+        self.error = None;
+        if matches!(
+            kind,
+            AuthorizerKind::Yggdrasil | AuthorizerKind::LocalYggdrasil
+        ) && !ctx.config().snapshot().allow_third_party_auth
+        {
+            modals.open(
+                Confirmation::open_with_action(
+                    t!("settings.third_party_confirm"),
+                    t!("common.enable"),
+                    kind,
+                ),
+                |page, ctx, modals, kind| {
+                    let mut config = ctx.config().snapshot();
+                    config.allow_third_party_auth = true;
+                    if let Err(error) = ctx.update_config(config) {
+                        page.error = Some(error);
+                        PageEvent::Handled
+                    } else {
+                        page.proceed_authorizer(ctx, modals, kind)
+                    }
+                },
+            );
+            return PageEvent::Handled;
+        }
+        self.proceed_authorizer(ctx, modals, kind)
+    }
+
+    fn proceed_authorizer(
         &mut self,
         ctx: &Services,
         modals: &mut ModalHost<Services, Self, AccountRoute>,
@@ -212,7 +247,14 @@ impl AccountsListPage {
             ListAction::Edit => return self.edit_account(ctx, modals),
             ListAction::Remove => self.confirm_remove_account(ctx, modals),
             ListAction::Refresh => {
-                ctx.accounts().refresh();
+                if let Some(account) = self.selected_summary(ctx)
+                    && account.authorizer != OFFLINE_AUTHORIZER_ID
+                    && !account.local
+                {
+                    ctx.accounts().refresh_account(account.id);
+                } else {
+                    ctx.accounts().refresh();
+                }
             }
             ListAction::Skins => {
                 return self.open_texture(
@@ -329,6 +371,19 @@ impl AccountsListPage {
         };
         self.error = None;
 
+        if account.authorizer == MICROSOFT_AUTHORIZER_ID {
+            let Some(client_id) = crate::app::config::microsoft_client_id().map(str::to_owned)
+            else {
+                self.error = Some(t!("accounts.microsoft_not_configured").into_owned());
+                return PageEvent::Handled;
+            };
+            return if ctx.accounts().relogin_microsoft(account.id, client_id) {
+                PageEvent::Navigate(NavAction::Push(AccountRoute::MicrosoftAuth))
+            } else {
+                self.error = Some(t!("accounts.busy").into_owned());
+                PageEvent::Handled
+            };
+        }
         if account.authorizer == OFFLINE_AUTHORIZER_ID {
             let id = account.id;
             prompt_username(
@@ -353,6 +408,7 @@ impl AccountsListPage {
             return PageEvent::Navigate(NavAction::Push(AccountRoute::EditYggdrasil {
                 account_id: account.id,
                 base_url: account.auth_server.unwrap_or_default(),
+                username: account.name,
                 server_name: account.server_name,
             }));
         }
@@ -393,13 +449,15 @@ impl AccountsListPage {
             .and_then(|index| state.accounts.get(index));
         let preview_snapshot =
             selected_account.and_then(|account| ctx.skins().preview_snapshot(account.id));
-        let has_skin = preview_snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot
-                .view()
-                .data
-                .is_some_and(|preview| preview.image.is_some())
+        let show_preview = preview_snapshot.as_ref().is_some_and(|snapshot| {
+            let view = snapshot.view();
+            view.status == SnapshotStatus::Loading
+                || view.error.is_some()
+                || view.data.is_some_and(|preview| {
+                    preview.image.is_some() || preview.profile_error.is_some()
+                })
         });
-        let (accounts_area, preview_area) = split_preview_area(area, has_skin);
+        let (accounts_area, preview_area) = split_preview_area(area, show_preview);
 
         let items = state
             .accounts
@@ -413,13 +471,13 @@ impl AccountsListPage {
         if preview_area.width > 0
             && let (Some(account), Some(snapshot)) = (selected_account, preview_snapshot)
         {
-            render_account_preview(account, &snapshot.view(), frame, preview_area, theme);
+            render_account_preview(ctx, account, &snapshot.view(), frame, preview_area, theme);
         }
     }
 }
 
-fn split_preview_area(area: Rect, has_skin: bool) -> (Rect, Rect) {
-    if has_skin && area.width >= 46 {
+fn split_preview_area(area: Rect, show_preview: bool) -> (Rect, Rect) {
+    if show_preview && area.width >= 46 {
         let width = (area.width / 3).clamp(18, 30);
         let [list, preview] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
@@ -436,16 +494,24 @@ fn account_list_item(account: &AccountSummary, selected: bool, theme: Theme) -> 
     } else {
         Style::new()
     };
-    ListItem::new(Line::from(vec![
+    let mut spans = vec![
         Span::styled(format!("{marker} {}", account.name), style),
         Span::styled(
             format!("  ({})", account.authorizer_label()),
             Style::new().fg(theme.text_dim),
         ),
-    ]))
+    ];
+    if account.needs_refresh {
+        spans.push(Span::styled(
+            format!("  [{}]", t!("accounts.expired")),
+            Style::new().fg(theme.warning),
+        ));
+    }
+    ListItem::new(Line::from(spans))
 }
 
 fn render_account_preview(
+    ctx: &Services,
     account: &AccountSummary,
     view: &ratail::SnapshotView<'_, AccountPreview, anyhow::Error>,
     frame: &mut Frame,
@@ -453,16 +519,23 @@ fn render_account_preview(
     theme: Theme,
 ) {
     let [image_area, footer_area] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(area);
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(area);
     match view.data {
         Some(preview) => {
-            let Some(image) = &preview.image else {
-                return;
-            };
-            frame.render_widget(image, image_area);
+            if let Some(image) = &preview.image {
+                frame.render_widget(image, image_area);
+            } else if let Some(error) = &preview.profile_error {
+                render_preview_notice(
+                    frame,
+                    image_area,
+                    t!("common.error", error = error.as_str()).as_ref(),
+                    theme,
+                );
+            }
         }
         None if matches!(view.status, SnapshotStatus::Idle | SnapshotStatus::Loading) => {
-            render_preview_notice(frame, image_area, t!("common.loading").as_ref(), theme);
+            let msg = format!("{} {}", ctx.ui().spinner_frame(), t!("common.loading"));
+            render_preview_notice(frame, image_area, &msg, theme);
         }
         None => {
             let message = match view.error {
@@ -474,11 +547,18 @@ fn render_account_preview(
     }
 
     let dim = Style::new().fg(theme.text_dim);
+    let mut footer_lines = vec![
+        Line::styled(account.authorizer_label(), dim),
+        Line::styled(preview_detail(view.data.map(AsRef::as_ref)), dim),
+    ];
+    if let Some(error) = view.data.and_then(|p| p.profile_error.as_deref()) {
+        footer_lines.push(Line::styled(
+            t!("common.error", error = error),
+            Style::new().fg(theme.warning),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(account.authorizer_label(), dim),
-            Line::styled(preview_detail(view.data.map(AsRef::as_ref)), dim),
-        ]),
+        Paragraph::new(footer_lines).wrap(Wrap { trim: true }),
         footer_area,
     );
 }
@@ -654,12 +734,17 @@ impl WithModal<Services, AccountRoute> for AccountsListPage {
             Some(error) => Line::styled(error.clone(), Style::new().fg(theme.danger)),
             None => Line::default(),
         };
-        frame.render_widget(Paragraph::new(footer), footer_area);
+        frame.render_widget(
+            Paragraph::new(footer).wrap(Wrap { trim: true }),
+            footer_area,
+        );
     }
 }
 
 #[derive(Default)]
-pub(super) struct MicrosoftAuthPage;
+pub(super) struct MicrosoftAuthPage {
+    open_error: Option<String>,
+}
 
 impl Page<Services, AccountRoute> for MicrosoftAuthPage {
     fn on_input(
@@ -668,19 +753,41 @@ impl Page<Services, AccountRoute> for MicrosoftAuthPage {
         _route: &AccountRoute,
         input: InputEvent,
     ) -> PageEvent<AccountRoute> {
-        if input == InputEvent::Key(KeyChord::plain(KeyCode::Esc)) {
-            ctx.accounts().cancel_authorization();
-            PageEvent::Navigate(NavAction::Pop)
-        } else {
-            PageEvent::Ignored
+        let Some(key) = input.key() else {
+            return PageEvent::Ignored;
+        };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return PageEvent::Ignored;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                ctx.accounts().cancel_authorization();
+                PageEvent::Navigate(NavAction::Pop)
+            }
+            KeyCode::Char('o' | 'O') => {
+                if let AuthorizationState::Awaiting {
+                    verification_uri, ..
+                } = ctx.accounts().authorization()
+                {
+                    match open_url(&verification_uri) {
+                        Ok(()) => self.open_error = None,
+                        Err(error) => self.open_error = Some(error),
+                    }
+                }
+                PageEvent::Handled
+            }
+            _ => PageEvent::Ignored,
         }
     }
 
     fn keybindings(&self, _route: &AccountRoute) -> Vec<KeyHint> {
-        vec![KeyHint::new(
-            KeyChord::plain(KeyCode::Esc),
-            t!("common.cancel"),
-        )]
+        vec![
+            KeyHint::new(KeyChord::char('o'), t!("accounts.microsoft_open_browser")),
+            KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
+        ]
     }
 
     fn poll(&mut self, ctx: &Services, _route: &AccountRoute) -> PageEvent<AccountRoute> {
@@ -704,7 +811,7 @@ impl Page<Services, AccountRoute> for MicrosoftAuthPage {
             } => {
                 let dim = Style::new().fg(theme.text_dim);
                 let strong = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
-                let lines = vec![
+                let mut lines = vec![
                     Line::styled(
                         t!("accounts.microsoft_title"),
                         Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
@@ -719,9 +826,20 @@ impl Page<Services, AccountRoute> for MicrosoftAuthPage {
                         Span::styled(user_code, strong),
                     ]),
                     Line::raw(""),
-                    Line::styled(t!("accounts.microsoft_waiting"), dim),
+                    Line::styled(
+                        format!(
+                            "{} {}",
+                            ctx.ui().spinner_frame(),
+                            t!("accounts.microsoft_waiting")
+                        ),
+                        dim,
+                    ),
                 ];
-                frame.render_widget(Paragraph::new(lines), area);
+                if let Some(error) = &self.open_error {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::styled(error.clone(), Style::new().fg(theme.danger)));
+                }
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
             }
         }
     }

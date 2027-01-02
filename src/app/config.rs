@@ -1,11 +1,16 @@
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
+use crate::app::mirrors;
 use crate::t;
 use anyhow::{Context, Result, bail};
 use elemental::{
@@ -21,6 +26,12 @@ pub const DEFAULT_STORAGE_ROOT: &str = ".minecraft";
 const CONFIG_ID: &str = "particle";
 const CONFIG_DIR: &str = ".elemental";
 const CONFIG_EXTENSION: &str = "toml";
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn microsoft_client_id() -> Option<&'static str> {
     option_env!("PARTICLE_MICROSOFT_CLIENT_ID").filter(|value| !value.is_empty())
@@ -63,6 +74,10 @@ pub struct LauncherConfig {
     pub storage_root: PathBuf,
     pub java_runtime_path: Option<PathBuf>,
     pub runtime_validation: RuntimeValidation,
+    /// Optional ID (file stem) of an external mirror profile loaded from `mirrors/<id>.toml`.
+    pub mirror: Option<String>,
+    /// Optional direct upstream-to-mirror origin overrides applied on top of any mirror profile.
+    pub origin_overrides: BTreeMap<String, String>,
     pub download_parallelism: usize,
     pub download_connect_timeout_secs: u64,
     pub download_read_timeout_secs: u64,
@@ -74,6 +89,7 @@ pub struct LauncherConfig {
     pub language: Option<String>,
     pub eula_accepted: bool,
     pub third_party_acknowledged: bool,
+    pub allow_third_party_auth: bool,
     pub heap_min_mb: Option<usize>,
     pub heap_max_mb: Option<usize>,
     pub extra_jvm_arguments: Vec<String>,
@@ -91,6 +107,8 @@ impl Default for LauncherConfig {
             storage_root: PathBuf::from(DEFAULT_STORAGE_ROOT),
             java_runtime_path: None,
             runtime_validation: RuntimeValidation::Strict,
+            mirror: None,
+            origin_overrides: BTreeMap::new(),
             download_parallelism: 16,
             download_connect_timeout_secs: 10,
             download_read_timeout_secs: 30,
@@ -102,6 +120,7 @@ impl Default for LauncherConfig {
             language: None,
             eula_accepted: false,
             third_party_acknowledged: false,
+            allow_third_party_auth: false,
             heap_min_mb: None,
             heap_max_mb: None,
             extra_jvm_arguments: Vec::new(),
@@ -116,7 +135,7 @@ impl Default for LauncherConfig {
 }
 
 impl LauncherConfig {
-    pub fn runtime_options(&self) -> RuntimeOptions {
+    pub(crate) fn base_runtime_options(&self) -> RuntimeOptions {
         RuntimeOptions {
             runtime_major_version: None,
             runtime_override: None,
@@ -159,6 +178,32 @@ pub struct InstanceLaunchConfig {
     pub quick_play_world: Option<String>,
     pub quick_play_realm: Option<String>,
     pub quick_play_disabled: bool,
+}
+
+pub fn validate_instance_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        bail!("instance name must not be empty or have leading/trailing whitespace");
+    }
+    if name == "." || name == ".." {
+        bail!("invalid instance name: {name:?}");
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        bail!("instance name must not end with a dot or space: {name:?}");
+    }
+    if name.chars().any(|ch| {
+        ch.is_control() || matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    }) {
+        bail!("instance name contains unsupported path characters: {name:?}");
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(stem))
+    {
+        bail!("instance name uses a reserved device name: {name:?}");
+    }
+    Ok(())
 }
 
 pub fn validate_launch_config(config: &LauncherConfig) -> Result<()> {
@@ -238,6 +283,22 @@ pub fn validate_download_config(config: &LauncherConfig) -> Result<()> {
     if let Some(proxy) = &config.proxy_url {
         reqwest::Proxy::all(proxy).with_context(|| t!("settings.invalid_proxy").into_owned())?;
     }
+    if !config.origin_overrides.is_empty() {
+        mirrors::validate_origin_overrides(&config.origin_overrides)
+            .with_context(|| t!("settings.invalid_mirror").into_owned())?;
+    }
+    Ok(())
+}
+
+pub fn validate_storage_root(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        bail!("{}", t!("settings.invalid_storage_root"));
+    }
+    if let Ok(metadata) = fs::metadata(path)
+        && !metadata.is_dir()
+    {
+        bail!("{}", t!("settings.invalid_storage_root"));
+    }
     Ok(())
 }
 
@@ -271,24 +332,7 @@ pub fn simplified_path(path: &Path) -> &Path {
     path
 }
 
-pub fn build_launcher(config: &LauncherConfig) -> Result<Launcher> {
-    validate_launch_config(config)?;
-    validate_download_config(config)?;
-    let mut providers = default_providers();
-    if !config.custom_runtime_paths.is_empty() {
-        let custom = CustomProvider::new(config.custom_runtime_paths.clone())
-            .context("invalid custom runtime path in configuration")?;
-        providers.push(Arc::new(custom));
-    }
-    let parallelism = config.download_parallelism;
-    let downloader_config = ElementalDownloaderConfig {
-        max_concurrent_downloads: parallelism,
-        default_session_parallelism: parallelism,
-        session_queue_capacity: parallelism.saturating_mul(32).max(128),
-        connect_timeout: Duration::from_secs(config.download_connect_timeout_secs),
-        read_timeout: Duration::from_secs(config.download_read_timeout_secs),
-        ..ElementalDownloaderConfig::default()
-    };
+pub fn build_http_client_config(config: &LauncherConfig) -> Result<HttpClientConfig> {
     let mut http_client_config = HttpClientConfig::new()
         .connect_timeout(Some(Duration::from_secs(
             config.download_connect_timeout_secs,
@@ -300,19 +344,69 @@ pub fn build_launcher(config: &LauncherConfig) -> Result<Launcher> {
                 .with_context(|| t!("settings.invalid_proxy").into_owned())?,
         );
     }
-    let http_client = SwappableClient::new(http_client_config)?;
+    Ok(http_client_config)
+}
+
+pub fn build_launcher(config: &LauncherConfig, http_client: SwappableClient) -> Result<Launcher> {
+    validate_launch_config(config)?;
+    validate_download_config(config)?;
+    let mut providers = default_providers();
+    let valid_custom_paths: Vec<PathBuf> = config
+        .custom_runtime_paths
+        .iter()
+        .filter(|path| path.is_dir())
+        .cloned()
+        .collect();
+    if !valid_custom_paths.is_empty()
+        && let Ok(custom) = CustomProvider::new(valid_custom_paths)
+    {
+        providers.push(Arc::new(custom));
+    }
+    let parallelism = config.download_parallelism;
+    let downloader_config = ElementalDownloaderConfig {
+        max_concurrent_downloads: parallelism,
+        default_session_parallelism: parallelism,
+        session_queue_capacity: parallelism.saturating_mul(32).max(128),
+        connect_timeout: Duration::from_secs(config.download_connect_timeout_secs),
+        read_timeout: Duration::from_secs(config.download_read_timeout_secs),
+        ..ElementalDownloaderConfig::default()
+    };
     let downloader = ElementalDownloader::builder()
         .config(downloader_config)
         .http_client(http_client.clone())
         .build()
         .context("failed to build downloader")?;
 
-    Ok(Launcher::builder()
+    let mut builder = Launcher::builder()
         .storage_root(config.storage_root.clone())
         .http_client(http_client)
         .downloader(downloader)
-        .runtime_providers(providers)
-        .build())
+        .runtime_providers(providers);
+
+    let active_mirror = config
+        .mirror
+        .as_deref()
+        .and_then(|id| mirrors::find_mirror(&config.storage_root, id));
+    if active_mirror.is_some() || !config.origin_overrides.is_empty() {
+        let mut applied_error = None;
+        builder = builder
+            .origin_overrides(|origins| {
+                if let Err(error) = mirrors::apply_overrides(
+                    origins,
+                    active_mirror.as_ref(),
+                    &config.origin_overrides,
+                ) {
+                    applied_error = Some(error);
+                }
+                Ok(())
+            })
+            .context("failed to apply mirror origin overrides")?;
+        if let Some(error) = applied_error {
+            return Err(error).context("failed to apply mirror origin overrides");
+        }
+    }
+
+    Ok(builder.build())
 }
 
 pub struct ConfigStore;
@@ -333,12 +427,10 @@ pub async fn load() -> Result<(ConfigStore, LauncherConfig)> {
         read_config(&seed.storage_root).await?.unwrap_or(seed)
     };
     simplify_config_paths(&mut config);
-
-    save_config(&config).await?;
     Ok((ConfigStore, config))
 }
 
-fn simplify_config_paths(config: &mut LauncherConfig) {
+pub fn simplify_config_paths(config: &mut LauncherConfig) {
     config.storage_root = simplified_path(&config.storage_root).to_path_buf();
     config.java_runtime_path = config
         .java_runtime_path
@@ -367,23 +459,47 @@ pub async fn load_instance_config(
     parse_instance_config(&content, &path).map(Some)
 }
 
-pub fn load_instance_config_sync(
+pub async fn save_instance_config(
     storage_root: &Path,
     instance_name: &str,
-) -> Result<Option<InstanceConfig>> {
+    config: &InstanceConfig,
+) -> Result<()> {
+    validate_instance_launch_config(&config.launch)?;
     let root = instance_root(storage_root, instance_name)?;
     let path = config_path(&root);
-    if !path.exists() {
-        return Ok(None);
+    if config == &InstanceConfig::default() {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to remove default instance config: {}",
+                        path.display()
+                    )
+                });
+            }
+        }
     }
-    let content = fs::read_to_string(&path)
-        .with_context(|| format!("failed to read instance config: {}", path.display()))?;
-    parse_instance_config(&content, &path).map(Some)
+    let mut normalized = config.clone();
+    normalized.runtime.path = normalized
+        .runtime
+        .path
+        .as_deref()
+        .map(|path| simplified_path(path).to_path_buf());
+    let content =
+        toml::to_string_pretty(&normalized).context("failed to serialize instance config")?;
+    write_atomic(&path, &content).await
 }
 
 fn parse_instance_config(content: &str, path: &Path) -> Result<InstanceConfig> {
-    let config = toml::from_str(content)
+    let mut config: InstanceConfig = toml::from_str(content)
         .with_context(|| format!("failed to parse instance config: {}", path.display()))?;
+    config.runtime.path = config
+        .runtime
+        .path
+        .as_deref()
+        .map(|path| simplified_path(path).to_path_buf());
     Ok(config)
 }
 
@@ -414,26 +530,76 @@ async fn read_config(storage_root: &Path) -> Result<Option<LauncherConfig>> {
 
 async fn write_config(storage_root: &Path, config: &LauncherConfig) -> Result<()> {
     let path = config_path(storage_root);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .with_context(|| format!("failed to create config directory: {}", parent.display()))?;
-    }
-
     let content = toml::to_string_pretty(config).context("failed to serialize launcher config")?;
-    tokio::fs::write(&path, content)
+    write_atomic(&path, &content).await
+}
+
+async fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .with_context(|| format!("config path has no parent directory: {}", path.display()))?;
+    tokio::fs::create_dir_all(parent)
         .await
-        .with_context(|| format!("failed to write config: {}", path.display()))
+        .with_context(|| format!("failed to create config directory: {}", parent.display()))?;
+
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_name = format!(
+        ".{}.{}.{seq}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("particle"),
+        std::process::id()
+    );
+    let temp_path = parent.join(temp_name);
+    tokio::fs::write(&temp_path, content)
+        .await
+        .with_context(|| format!("failed to write temp config: {}", temp_path.display()))?;
+    if let Err(error) = tokio::fs::rename(&temp_path, path).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(error)
+            .with_context(|| format!("failed to commit config file: {}", path.display()));
+    }
+    Ok(())
 }
 
 pub fn instance_root(storage_root: &Path, instance_name: &str) -> Result<PathBuf> {
-    if instance_name.is_empty()
-        || instance_name == "."
-        || instance_name == ".."
-        || instance_name.contains(['/', '\\'])
-    {
-        bail!("invalid instance name: {instance_name:?}");
+    validate_instance_name(instance_name)?;
+    Ok(storage_root.join("versions").join(instance_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_instance_name_rejects_unsafe_and_reserved_names() {
+        assert!(validate_instance_name("1.21.4-fabric").is_ok());
+        assert!(validate_instance_name("我的世界").is_ok());
+
+        for bad in [
+            "", " ", " lead", "trail ", ".", "..", "a/b", "a\\b", "a:b", "foo.", "CON", "con.txt",
+            "NUL", "COM1", "LPT9",
+        ] {
+            assert!(
+                validate_instance_name(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 
-    Ok(storage_root.join("versions").join(instance_name))
+    #[test]
+    fn build_launcher_applies_inline_origin_overrides_cleanly() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "mojang.launcher_meta".to_owned(),
+            "https://mirror.example.org".to_owned(),
+        );
+        let config = LauncherConfig {
+            origin_overrides: overrides,
+            ..Default::default()
+        };
+        assert!(validate_download_config(&config).is_ok());
+        let client = SwappableClient::new(build_http_client_config(&config).unwrap()).unwrap();
+        assert!(build_launcher(&config, client).is_ok());
+    }
 }

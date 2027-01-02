@@ -9,8 +9,7 @@ use elemental::{
     driver::{driver::DriverDescriptor, loader_version::LoaderVersionId},
 };
 use ratail::{
-    HitMap, InputEvent, KeyChord, KeyHint, NavAction, Navigator, Page, PageEvent, PageOutcome,
-    Router,
+    HitMap, InputEvent, KeyChord, KeyHint, Navigator, Page, PageEvent, PageOutcome, Router,
 };
 use ratatui::{
     Frame,
@@ -27,11 +26,14 @@ use self::instance_name::InstanceNamePage;
 use self::loader_versions::LoaderVersionsPage;
 use crate::drivers as driver_display;
 use crate::pages::route::ShellRoute;
-use crate::services::{InstallSessionId, Services};
+use crate::services::Services;
 use crate::theme::Theme;
 use crate::widgets::breadcrumb::Breadcrumb;
 use crate::widgets::cycle::Cycle;
 use crate::widgets::tabs::{TabBar, TabHit, cycle_index, tab_mouse_target, tab_step};
+use crate::widgets::text_edit::TextEdit;
+use ratail::MouseInput;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LoaderSelection {
@@ -81,6 +83,7 @@ fn catalog_hints() -> Vec<KeyHint> {
         KeyHint::label("←/→", t!("common.filter")),
         KeyHint::label("↑/↓", t!("common.scroll")),
         KeyHint::new(KeyChord::char('/'), t!("common.filter")),
+        KeyHint::new(KeyChord::char('r'), t!("common.refresh")),
         KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
         KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.return")),
     ]
@@ -91,6 +94,7 @@ fn loader_hints() -> Vec<KeyHint> {
         KeyHint::new(KeyChord::plain(KeyCode::Tab), t!("common.switch_tab")),
         KeyHint::label("↑/↓", t!("common.scroll")),
         KeyHint::new(KeyChord::char('/'), t!("common.filter")),
+        KeyHint::new(KeyChord::char('r'), t!("common.refresh")),
         KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.select")),
         KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.versions")),
     ]
@@ -113,7 +117,6 @@ fn name_hints() -> Vec<KeyHint> {
 
 pub struct CatalogContent {
     nav: Navigator<Services, CatalogRoute, CatalogRouter>,
-    seen_session: Option<InstallSessionId>,
     driver_hits: HitMap<TabHit>,
 }
 
@@ -128,7 +131,6 @@ impl CatalogContent {
                 },
                 ctx,
             ),
-            seen_session: ctx.install().latest_session(),
             driver_hits: HitMap::new(),
         }
     }
@@ -148,10 +150,36 @@ impl CatalogContent {
             .unwrap_or(filter)
     }
 
-    fn handle_header(
+    fn handle_header_mouse(
         &mut self,
         ctx: &Services,
-        input: &InputEvent,
+        mouse: MouseInput,
+    ) -> Option<PageEvent<ShellRoute>> {
+        let (driver, filter) = match self.nav.current_route()? {
+            CatalogRoute::GameVersions { driver, filter } => (*driver, *filter),
+            CatalogRoute::LoaderVersions { driver, filter, .. } => (*driver, *filter),
+            CatalogRoute::InstanceName { .. } => return None,
+        };
+        let drivers_len = ctx.catalog().drivers().len();
+        if let Some(target) = tab_mouse_target(&self.driver_hits, mouse, driver, drivers_len) {
+            if target != driver {
+                self.nav.reset(
+                    CatalogRoute::GameVersions {
+                        driver: target,
+                        filter,
+                    },
+                    ctx,
+                );
+            }
+            return Some(PageEvent::Handled);
+        }
+        None
+    }
+
+    fn handle_header_key(
+        &mut self,
+        ctx: &Services,
+        key: KeyChord,
     ) -> Option<PageEvent<ShellRoute>> {
         let (driver, filter, game_versions) = match self.nav.current_route()? {
             CatalogRoute::GameVersions { driver, filter } => (*driver, *filter, true),
@@ -159,24 +187,6 @@ impl CatalogContent {
             CatalogRoute::InstanceName { .. } => return None,
         };
 
-        if let InputEvent::Mouse(mouse) = input {
-            let drivers_len = ctx.catalog().drivers().len();
-            if let Some(target) = tab_mouse_target(&self.driver_hits, *mouse, driver, drivers_len) {
-                if target != driver {
-                    self.nav.reset(
-                        CatalogRoute::GameVersions {
-                            driver: target,
-                            filter,
-                        },
-                        ctx,
-                    );
-                }
-                return Some(PageEvent::Handled);
-            }
-            return None;
-        }
-
-        let key = input.key()?;
         if let Some(step) = tab_step(key) {
             let next = cycle_index(ctx.catalog().drivers().len(), driver, step);
             if next == driver {
@@ -207,9 +217,6 @@ impl CatalogContent {
 
 impl Page<Services, ShellRoute> for CatalogContent {
     fn resume(&mut self, ctx: &Services, _route: &ShellRoute) {
-        if self.seen_session.is_none() {
-            self.seen_session = ctx.install().latest_session();
-        }
         self.nav.resume_current(ctx);
     }
 
@@ -244,24 +251,27 @@ impl Page<Services, ShellRoute> for CatalogContent {
         _route: &ShellRoute,
         input: InputEvent,
     ) -> PageEvent<ShellRoute> {
-        if let Some(event) = self.handle_header(ctx, &input) {
+        if let InputEvent::Mouse(mouse) = input
+            && let Some(event) = self.handle_header_mouse(ctx, mouse)
+        {
             return event;
         }
+        let key = input.key();
         match self.nav.handle_input(ctx, input) {
-            PageOutcome::Ignored => PageEvent::Ignored,
+            PageOutcome::Ignored => {
+                if let Some(key) = key
+                    && let Some(event) = self.handle_header_key(ctx, key)
+                {
+                    return event;
+                }
+                PageEvent::Ignored
+            }
             PageOutcome::Handled => PageEvent::Handled,
             PageOutcome::Exit => PageEvent::Exit,
         }
     }
 
     fn poll(&mut self, ctx: &Services, _route: &ShellRoute) -> PageEvent<ShellRoute> {
-        let latest = ctx.install().latest_session();
-        if latest != self.seen_session {
-            self.seen_session = latest;
-            if latest.is_some() {
-                return PageEvent::Navigate(NavAction::Replace(ShellRoute::Downloads));
-            }
-        }
         match self.nav.poll_current(ctx) {
             PageOutcome::Ignored => PageEvent::Ignored,
             PageOutcome::Handled => PageEvent::Handled,
@@ -274,13 +284,12 @@ impl Page<Services, ShellRoute> for CatalogContent {
     }
 }
 
-fn render_filter_bar(frame: &mut Frame, area: Rect, query_display: String, theme: Theme) {
+fn render_filter_bar(frame: &mut Frame, area: Rect, query: &TextEdit, theme: Theme) {
+    let prefix = format!("{}: ", t!("common.filter"));
+    let budget = usize::from(area.width).saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
     let line = Line::from(vec![
-        Span::styled(
-            format!("{}: ", t!("common.filter")),
-            Style::new().fg(theme.accent),
-        ),
-        Span::raw(query_display),
+        Span::styled(prefix, Style::new().fg(theme.accent)),
+        Span::raw(query.visible_display(budget)),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }

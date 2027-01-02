@@ -1,4 +1,7 @@
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub fn open_url(url: &str) -> Result<(), String> {
     open_target(url)
@@ -16,9 +19,20 @@ fn open_target(target: &str) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = Command::new("xdg-open");
 
-    command
+    let mut child = command
         .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("failed to open {target}: {error}"))
+        .map_err(|error| format!("failed to open {target}: {error}"))?;
+
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    let _ = &mut child;
+
+    Ok(())
 }

@@ -40,18 +40,17 @@ pub(super) fn render(
         return;
     }
 
-    render_sessions(content, &sessions, frame, body_area, theme);
+    render_sessions(content, ctx, &sessions, frame, body_area, theme);
 }
 
 fn render_sessions(
     content: &mut DownloadsContent,
+    ctx: &Services,
     sessions: &[InstallSession],
     frame: &mut Frame,
     area: Rect,
     theme: Theme,
 ) {
-    let selected = content.list.index().min(sessions.len() - 1);
-
     if area.width >= 72 {
         let [list_area, _gap, detail_area] = Layout::horizontal([
             Constraint::Length(26),
@@ -60,8 +59,9 @@ fn render_sessions(
         ])
         .areas(area);
         content.list.set_area(list_area, sessions.len());
+        let selected = content.list.index().min(sessions.len() - 1);
         render_session_list(sessions, frame, list_area, theme, content.list.state_mut());
-        detail::render(&sessions[selected], frame, detail_area, theme);
+        detail::render(ctx, &sessions[selected], frame, detail_area, theme);
     } else {
         let list_height = sessions.len().clamp(1, 6) as u16;
         let [list_area, _gap, detail_area] = Layout::vertical([
@@ -71,8 +71,9 @@ fn render_sessions(
         ])
         .areas(area);
         content.list.set_area(list_area, sessions.len());
+        let selected = content.list.index().min(sessions.len() - 1);
         render_session_list(sessions, frame, list_area, theme, content.list.state_mut());
-        detail::render(&sessions[selected], frame, detail_area, theme);
+        detail::render(ctx, &sessions[selected], frame, detail_area, theme);
     }
 }
 

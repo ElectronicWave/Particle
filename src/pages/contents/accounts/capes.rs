@@ -11,9 +11,9 @@ use ratatui::{
     Frame,
     crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::Line,
-    widgets::List,
+    widgets::{List, Paragraph},
 };
 
 use crate::pages::content::render_snapshot;
@@ -133,12 +133,10 @@ impl CapesPage {
                 .unwrap_or_else(|| t!("accounts.capes").into_owned())
         };
         let mut options = vec![(t!("accounts.cape_select").into_owned(), CapeAction::Choose)];
+        options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
         if self.kind != CapeAccountKind::Microsoft {
             options.push((t!("accounts.rename").into_owned(), CapeAction::Rename));
             options.push((t!("common.remove").into_owned(), CapeAction::Remove));
-            if self.kind == CapeAccountKind::Local {
-                options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
-            }
             options.push((t!("accounts.cape_import").into_owned(), CapeAction::Import));
         }
         modals.open(
@@ -152,13 +150,11 @@ impl CapesPage {
         modals: &mut ModalHost<Services, Self, AccountRoute>,
         anchor: Rect,
     ) {
-        if self.kind == CapeAccountKind::Microsoft {
-            return;
+        let mut options = Vec::new();
+        if self.kind != CapeAccountKind::Microsoft {
+            options.push((t!("accounts.cape_import").into_owned(), CapeAction::Import));
         }
-        let mut options = vec![(t!("accounts.cape_import").into_owned(), CapeAction::Import)];
-        if self.kind == CapeAccountKind::Local {
-            options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
-        }
+        options.push((t!("accounts.cape_clear").into_owned(), CapeAction::Clear));
         modals.open(
             Dropdown::open(t!("accounts.capes"), options, 0).with_anchor(anchor),
             |page, ctx, modals, action| page.execute_action(ctx, modals, action),
@@ -259,7 +255,12 @@ impl CapesPage {
             self.list.set_len(capes.len());
             if capes.is_empty() {
                 self.list.clear_area();
-                render_list_message(frame, area, t!("accounts.capes_empty_online").as_ref());
+                let msg = if state.online.iter().any(|cape| cape.active) {
+                    t!("accounts.capes_unselectable_online")
+                } else {
+                    t!("accounts.capes_empty_online")
+                };
+                render_list_message(frame, area, msg.as_ref());
                 return;
             }
             let items = capes
@@ -383,10 +384,26 @@ impl WithModal<Services, AccountRoute> for CapesPage {
 
     fn render(&mut self, ctx: &Services, _route: &AccountRoute, frame: &mut Frame, area: Rect) {
         let theme = ctx.ui().theme();
-        let [body_area, status_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(area);
+        let [header_area, body_area, status_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(2),
+        ])
+        .areas(area);
         let snapshot = ctx.capes().snapshot();
         let view = for_account(snapshot.view(), self.account_id);
+        let header_title = match view.data.map(|state| state.kind).unwrap_or(self.kind) {
+            CapeAccountKind::Microsoft => t!("accounts.capes_microsoft_header"),
+            CapeAccountKind::Online => t!("accounts.capes_online_header"),
+            CapeAccountKind::Local => t!("accounts.capes_local_header"),
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                header_title,
+                Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+            )),
+            header_area,
+        );
         let empty = view.data.is_some_and(|state| match state.kind {
             CapeAccountKind::Microsoft => state.selectable_online().next().is_none(),
             CapeAccountKind::Local | CapeAccountKind::Online => state.entries.is_empty(),
@@ -460,6 +477,11 @@ fn cape_keys(kind: CapeAccountKind) -> KeyMap<CapeAction> {
         t!("accounts.cape_select"),
     );
     if kind == CapeAccountKind::Microsoft {
+        keys.bind_with_hint(
+            KeyChord::char('c'),
+            CapeAction::Clear,
+            KeyHint::new(KeyChord::char('c'), t!("accounts.cape_clear")),
+        );
         bind_remove_and_back(&mut keys, None, CapeAction::Back);
         return keys;
     }
@@ -473,13 +495,11 @@ fn cape_keys(kind: CapeAccountKind) -> KeyMap<CapeAction> {
         CapeAction::Rename,
         KeyHint::new(KeyChord::char('r'), t!("accounts.rename")),
     );
-    if kind == CapeAccountKind::Local {
-        keys.bind_with_hint(
-            KeyChord::char('c'),
-            CapeAction::Clear,
-            KeyHint::new(KeyChord::char('c'), t!("accounts.cape_clear")),
-        );
-    }
+    keys.bind_with_hint(
+        KeyChord::char('c'),
+        CapeAction::Clear,
+        KeyHint::new(KeyChord::char('c'), t!("accounts.cape_clear")),
+    );
     bind_remove_and_back(&mut keys, Some(CapeAction::Remove), CapeAction::Back);
     keys
 }

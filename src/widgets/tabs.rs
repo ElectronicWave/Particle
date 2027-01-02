@@ -51,7 +51,15 @@ pub enum TabStep {
 }
 
 pub fn tab_step(key: KeyChord) -> Option<TabStep> {
+    use ratatui::crossterm::event::KeyModifiers;
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return None;
+    }
     match key.code {
+        KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => Some(TabStep::Previous),
         KeyCode::Tab => Some(TabStep::Next),
         KeyCode::BackTab => Some(TabStep::Previous),
         _ => None,
@@ -166,32 +174,26 @@ fn visible_range(labels: &[&str], selected: usize, width: usize) -> (usize, usiz
         .collect::<Vec<usize>>();
     let mut start = selected;
     let mut end = selected + 1;
-    let mut used = widths[selected];
+    // First visible tab omits left padding (1 column narrower).
+    let mut used = widths[selected].saturating_sub(1);
     let mut prefer_left = true;
 
     loop {
-        let mut expanded = false;
+        let can_left = start > 0 && used + DIVIDER_WIDTH + widths[start - 1] <= width;
+        let can_right = end < widths.len() && used + DIVIDER_WIDTH + widths[end] <= width;
 
-        if prefer_left && start > 0 && used + DIVIDER_WIDTH + widths[start - 1] <= width {
+        let go_left = if prefer_left {
+            can_left
+        } else {
+            !can_right && can_left
+        };
+        if go_left {
             start -= 1;
             used += DIVIDER_WIDTH + widths[start];
-            expanded = true;
-        } else if !prefer_left && end < widths.len() && used + DIVIDER_WIDTH + widths[end] <= width
-        {
+        } else if can_right {
             used += DIVIDER_WIDTH + widths[end];
             end += 1;
-            expanded = true;
-        } else if start > 0 && used + DIVIDER_WIDTH + widths[start - 1] <= width {
-            start -= 1;
-            used += DIVIDER_WIDTH + widths[start];
-            expanded = true;
-        } else if end < widths.len() && used + DIVIDER_WIDTH + widths[end] <= width {
-            used += DIVIDER_WIDTH + widths[end];
-            end += 1;
-            expanded = true;
-        }
-
-        if !expanded {
+        } else {
             break;
         }
 

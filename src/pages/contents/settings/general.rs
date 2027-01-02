@@ -13,6 +13,7 @@ use crate::services::Services;
 use crate::t;
 use crate::theme::Theme;
 use crate::widgets::{
+    confirm::Confirmation,
     cycle::Cycle,
     dropdown::Dropdown,
     filepicker::{FilePicker, FilePickerMode, FilePickerOptions},
@@ -29,16 +30,19 @@ pub(super) struct GeneralPane {
     edit: Option<TextEdit>,
     language: Option<Dropdown<String>>,
     picker: Option<FilePicker>,
-    steppers: HitMap<StepPart>,
+    confirm_third_party: Option<Confirmation<()>>,
+    steppers: HitMap<(usize, StepPart)>,
     error: Option<String>,
 }
+
 impl Default for GeneralPane {
     fn default() -> Self {
         Self {
-            selected: ListSelection::clamp().with_click_activation(ClickActivation::SingleClick),
+            selected: ListSelection::clamp().with_click_activation(ClickActivation::Single),
             edit: None,
             language: None,
             picker: None,
+            confirm_third_party: None,
             steppers: HitMap::new(),
             error: None,
         }
@@ -59,6 +63,11 @@ impl SettingsPane for GeneralPane {
             .as_ref()
             .map(TextEdit::cursor_display)
             .unwrap_or_else(|| config.storage_root.display().to_string());
+        let third_party = if config.allow_third_party_auth {
+            t!("common.enabled").into_owned()
+        } else {
+            t!("common.disabled").into_owned()
+        };
         let rows = vec![
             pane::stepper_row(
                 0,
@@ -74,6 +83,13 @@ impl SettingsPane for GeneralPane {
                 storage_root,
                 theme,
             ),
+            pane::stepper_row(
+                2,
+                self.selected.index(),
+                &t!("settings.third_party_auth"),
+                &third_party,
+                theme,
+            ),
         ];
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
         let offset = self.selected.offset();
@@ -84,7 +100,16 @@ impl SettingsPane for GeneralPane {
             &language_name,
             theme,
             &mut self.steppers,
-            |part| part,
+            |part| (0, part),
+        );
+        pane::register_stepper(
+            areas.body,
+            offset,
+            2,
+            &third_party,
+            theme,
+            &mut self.steppers,
+            |part| (2, part),
         );
         let anchor = pane::row_anchor(areas.body, offset, self.selected.index());
         if let Some(popup) = &mut self.language {
@@ -94,9 +119,30 @@ impl SettingsPane for GeneralPane {
         if let Some(popup) = &mut self.picker {
             popup.render(ctx, frame, areas.full);
         }
+        if let Some(popup) = &mut self.confirm_third_party {
+            popup.render(ctx, frame, areas.full);
+        }
     }
 
     fn on_input(&mut self, ctx: &Services, input: InputEvent) -> PaneEvent {
+        if let Some(popup) = &mut self.confirm_third_party {
+            return match popup.on_input(ctx, input) {
+                ModalOutcome::Ignored => PaneEvent::Ignored,
+                ModalOutcome::Handled => PaneEvent::Handled,
+                ModalOutcome::Cancelled => {
+                    self.confirm_third_party = None;
+                    PaneEvent::Handled
+                }
+                ModalOutcome::Completed(()) => {
+                    self.confirm_third_party = None;
+                    let mut config = ctx.config().snapshot();
+                    config.allow_third_party_auth = true;
+                    self.apply(ctx, config);
+                    PaneEvent::Handled
+                }
+            };
+        }
+
         if let Some(popup) = &mut self.language {
             return match popup.on_input(ctx, input) {
                 ModalOutcome::Ignored => PaneEvent::Ignored,
@@ -137,11 +183,14 @@ impl SettingsPane for GeneralPane {
             && matches!(mouse.kind, MouseKind::Click | MouseKind::DoubleClick)
             && let Some(hit) = self.steppers.hit_mouse_copied(mouse)
         {
-            self.selected.select(Some(0));
-            match hit.id {
-                StepPart::Decrement => self.adjust(ctx, false),
-                StepPart::Increment => self.adjust(ctx, true),
-                StepPart::Value => self.open_language(),
+            let (row, part) = hit.id;
+            self.selected.select(Some(row));
+            match (row, part) {
+                (0, StepPart::Decrement) => self.adjust(ctx, false),
+                (0, StepPart::Increment) => self.adjust(ctx, true),
+                (0, StepPart::Value) => self.open_language(),
+                (2, _) => self.toggle_third_party_auth(ctx),
+                _ => {}
             }
             return PaneEvent::Handled;
         }
@@ -184,6 +233,9 @@ impl SettingsPane for GeneralPane {
     }
 
     fn hints(&self) -> Vec<KeyHint> {
+        if let Some(popup) = &self.confirm_third_party {
+            return popup.keybindings();
+        }
         if let Some(popup) = &self.language {
             return popup.keybindings();
         }
@@ -197,38 +249,68 @@ impl SettingsPane for GeneralPane {
     }
 
     fn is_modal(&self) -> bool {
-        self.language.is_some() || self.picker.is_some() || self.edit.is_some()
+        self.confirm_third_party.is_some()
+            || self.language.is_some()
+            || self.picker.is_some()
+            || self.edit.is_some()
     }
 
     fn status(&self, _ctx: &Services, theme: Theme) -> Option<Line<'static>> {
+        if let Some(error) = pane::error_status(self.error.as_ref(), theme) {
+            return Some(error);
+        }
         if self.edit.is_some() {
             return Some(pane::edit_status(theme));
         }
-        pane::error_status(self.error.as_ref(), theme)
+        if self.selected.index() == 2 {
+            return Some(Line::styled(
+                t!("settings.third_party_auth_help"),
+                ratatui::style::Style::new().fg(theme.text_dim),
+            ));
+        }
+        None
     }
 }
+
 impl GeneralPane {
     fn activate(&mut self, ctx: &Services) {
         match self.selected.index() {
             0 => self.open_language(),
             1 => self.open_picker(ctx.config().snapshot().storage_root),
+            2 => self.toggle_third_party_auth(ctx),
             _ => {}
         }
     }
 
-    fn adjust(&mut self, ctx: &Services, forward: bool) {
-        if self.selected.index() != 0 {
-            return;
+    fn toggle_third_party_auth(&mut self, ctx: &Services) {
+        let mut config = ctx.config().snapshot();
+        if config.allow_third_party_auth {
+            config.allow_third_party_auth = false;
+            self.apply(ctx, config);
+        } else {
+            self.confirm_third_party = Some(Confirmation::open_with_action(
+                t!("settings.third_party_confirm"),
+                t!("common.enable"),
+                (),
+            ));
         }
+    }
 
-        let locales = i18n::available_locales();
-        let codes = locales
-            .iter()
-            .map(|locale| locale.code.clone())
-            .collect::<Vec<String>>();
-        let current = i18n::current_locale();
-        if let Some(code) = Cycle::new(&codes).step(&current, forward) {
-            self.select_language(ctx, code.clone());
+    fn adjust(&mut self, ctx: &Services, forward: bool) {
+        match self.selected.index() {
+            0 => {
+                let locales = i18n::available_locales();
+                let codes = locales
+                    .iter()
+                    .map(|locale| locale.code.clone())
+                    .collect::<Vec<String>>();
+                let current = i18n::current_locale();
+                if let Some(code) = Cycle::new(&codes).step(&current, forward) {
+                    self.select_language(ctx, code.clone());
+                }
+            }
+            2 => self.toggle_third_party_auth(ctx),
+            _ => {}
         }
     }
 
@@ -290,12 +372,18 @@ impl GeneralPane {
                 let value = edit.input().trim();
                 if value.is_empty() {
                     self.error = Some(t!("settings.path_empty").into_owned());
+                    self.edit = Some(edit);
                     return PaneEvent::Handled;
                 }
 
                 let mut config = ctx.config().snapshot();
                 config.storage_root = PathBuf::from(value);
-                self.apply(ctx, config);
+                if let Err(error) = ctx.update_config(config) {
+                    self.error = Some(error);
+                    self.edit = Some(edit);
+                } else {
+                    self.error = None;
+                }
                 PaneEvent::Handled
             }
             EditEvent::Cancel => {
@@ -303,7 +391,11 @@ impl GeneralPane {
                 self.error = None;
                 PaneEvent::Handled
             }
-            EditEvent::Changed => PaneEvent::Handled,
+            EditEvent::Changed => {
+                self.error = None;
+                PaneEvent::Handled
+            }
+            EditEvent::Moved => PaneEvent::Handled,
             EditEvent::Unhandled => PaneEvent::Ignored,
         }
     }
@@ -336,7 +428,8 @@ impl GeneralPane {
     fn row_hint(&self) -> RowHint {
         match self.selected.index() {
             0 => RowHint::Select,
-            _ => RowHint::Browse,
+            1 => RowHint::Browse,
+            _ => RowHint::Toggle,
         }
     }
 }

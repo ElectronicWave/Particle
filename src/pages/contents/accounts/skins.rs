@@ -9,9 +9,9 @@ use ratatui::{
     Frame,
     crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::List,
+    widgets::{List, Paragraph},
 };
 
 use crate::pages::content::render_snapshot;
@@ -26,9 +26,9 @@ use crate::widgets::{
 };
 
 use super::{
-    AccountRoute, NamePrompt, account_uses_local_textures, bind_list_nav, bind_remove_and_back,
-    for_account, open_texture_import, render_image_preview, render_list_message,
-    render_texture_status, skin_model_label, texture_body_layout,
+    AccountRoute, NamePrompt, bind_list_nav, bind_remove_and_back, for_account,
+    open_texture_import, render_image_preview, render_list_message, render_texture_status,
+    skin_model_label, texture_body_layout,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -53,8 +53,6 @@ pub(super) struct SkinsPage {
     account_id: AccountId,
     list: ListSelection,
     model: SkinModel,
-    view: SkinView,
-    local_selection: bool,
     keys: KeyMap<SkinAction>,
 }
 
@@ -64,9 +62,7 @@ impl SkinsPage {
             account_id,
             list: ListSelection::wrap(0),
             model: SkinModel::Classic,
-            view: SkinView::Full,
-            local_selection: false,
-            keys: skin_keys(false),
+            keys: skin_keys(),
         }
     }
 
@@ -140,16 +136,14 @@ impl SkinsPage {
             .selected_entry(ctx)
             .map(|(_, name)| name)
             .unwrap_or_else(|| t!("accounts.skins").into_owned());
-        let mut options = vec![
+        let options = vec![
             (t!("accounts.skin_select").into_owned(), SkinAction::Choose),
             (t!("accounts.skin_model").into_owned(), SkinAction::Model),
             (t!("accounts.rename").into_owned(), SkinAction::Rename),
+            (t!("accounts.skin_clear").into_owned(), SkinAction::Clear),
             (t!("common.remove").into_owned(), SkinAction::Remove),
+            (t!("accounts.skin_import").into_owned(), SkinAction::Import),
         ];
-        if self.local_selection {
-            options.push((t!("accounts.skin_clear").into_owned(), SkinAction::Clear));
-        }
-        options.push((t!("accounts.skin_import").into_owned(), SkinAction::Import));
         modals.open(
             Dropdown::open(title, options, 0).with_anchor(anchor),
             |page, ctx, modals, action| page.execute_action(ctx, modals, action),
@@ -161,10 +155,10 @@ impl SkinsPage {
         modals: &mut ModalHost<Services, Self, AccountRoute>,
         anchor: Rect,
     ) {
-        let mut options = vec![(t!("accounts.skin_import").into_owned(), SkinAction::Import)];
-        if self.local_selection {
-            options.push((t!("accounts.skin_clear").into_owned(), SkinAction::Clear));
-        }
+        let options = vec![
+            (t!("accounts.skin_import").into_owned(), SkinAction::Import),
+            (t!("accounts.skin_clear").into_owned(), SkinAction::Clear),
+        ];
         modals.open(
             Dropdown::open(t!("accounts.skins"), options, 0).with_anchor(anchor),
             |page, ctx, modals, action| page.execute_action(ctx, modals, action),
@@ -231,14 +225,7 @@ impl SkinsPage {
             return;
         };
         ctx.skins()
-            .preview_texture(&entry.path, entry.asset.default_model, self.view);
-    }
-
-    fn set_local_selection(&mut self, local_selection: bool) {
-        if self.local_selection != local_selection {
-            self.local_selection = local_selection;
-            self.keys = skin_keys(local_selection);
-        }
+            .preview_texture(&entry.path, entry.asset.default_model, SkinView::Full);
     }
 
     fn selected(&self, ctx: &Services) -> Option<SkinSelection> {
@@ -310,7 +297,6 @@ impl WithModal<Services, AccountRoute> for SkinsPage {
         {
             self.model = selected.model;
         }
-        self.set_local_selection(account_uses_local_textures(ctx, self.account_id));
         ctx.skins().load(self.account_id);
     }
 
@@ -320,7 +306,6 @@ impl WithModal<Services, AccountRoute> for SkinsPage {
         _route: &AccountRoute,
         _modals: &mut ModalHost<Services, Self, AccountRoute>,
     ) {
-        self.set_local_selection(account_uses_local_textures(ctx, self.account_id));
         self.sync_preview(ctx);
     }
 
@@ -354,10 +339,26 @@ impl WithModal<Services, AccountRoute> for SkinsPage {
 
     fn render(&mut self, ctx: &Services, _route: &AccountRoute, frame: &mut Frame, area: Rect) {
         let theme = ctx.ui().theme();
-        let [body_area, status_area] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(area);
+        let [header_area, body_area, status_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Fill(1),
+            Constraint::Length(2),
+        ])
+        .areas(area);
         let snapshot = ctx.skins().snapshot();
         let view = for_account(snapshot.view(), self.account_id);
+        let header_title = if view.data.is_some_and(|state| state.online) {
+            t!("accounts.skins_online_header")
+        } else {
+            t!("accounts.skins_local_header")
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                header_title,
+                Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+            )),
+            header_area,
+        );
         let selected_entry = view.data.and_then(|state| {
             self.list
                 .selected()
@@ -381,7 +382,7 @@ impl WithModal<Services, AccountRoute> for SkinsPage {
         {
             render_image_preview(
                 ctx.skins()
-                    .preview_texture_snapshot(&entry.path, current_model, self.view),
+                    .preview_texture_snapshot(&entry.path, current_model, SkinView::Full),
                 frame,
                 preview_area,
                 theme,
@@ -421,7 +422,7 @@ fn skin_status(state: Option<&SkinState>, current_model: SkinModel) -> (String, 
     )
 }
 
-fn skin_keys(clearable: bool) -> KeyMap<SkinAction> {
+fn skin_keys() -> KeyMap<SkinAction> {
     let mut keys = KeyMap::new();
     bind_list_nav(
         &mut keys,
@@ -444,13 +445,11 @@ fn skin_keys(clearable: bool) -> KeyMap<SkinAction> {
         SkinAction::Rename,
         KeyHint::new(KeyChord::char('r'), t!("accounts.rename")),
     );
-    if clearable {
-        keys.bind_with_hint(
-            KeyChord::char('c'),
-            SkinAction::Clear,
-            KeyHint::new(KeyChord::char('c'), t!("accounts.skin_clear")),
-        );
-    }
+    keys.bind_with_hint(
+        KeyChord::char('c'),
+        SkinAction::Clear,
+        KeyHint::new(KeyChord::char('c'), t!("accounts.skin_clear")),
+    );
     bind_remove_and_back(&mut keys, Some(SkinAction::Remove), SkinAction::Back);
     keys
 }
@@ -463,11 +462,7 @@ fn open_import(modals: &mut ModalHost<Services, SkinsPage, AccountRoute>) {
         t!("accounts.skin_name_help"),
         t!("accounts.skin_name_required"),
         |page, ctx, path, name| {
-            let model = page
-                .selected(ctx)
-                .map(|selection| selection.model)
-                .unwrap_or(page.model);
-            ctx.skins().import(page.account_id, name, path, model);
+            ctx.skins().import(page.account_id, name, path);
         },
     );
 }

@@ -1,15 +1,17 @@
 use ratail::InputEvent;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use unicode_width::UnicodeWidthChar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditEvent {
     Unhandled,
+    Moved,
     Changed,
     Submit,
     Cancel,
 }
 
-/// Line editor state shared by settings panes and future input widgets.
+/// Line editor state shared across settings, search bars, and prompt modals.
 #[derive(Debug, Clone)]
 pub struct TextEdit {
     input: String,
@@ -37,23 +39,86 @@ impl TextEdit {
         }
     }
 
+    pub fn masked_cursor_display(&self) -> String {
+        let cursor = self.cursor.min(self.input.len());
+        let before_count = self.input[..cursor].chars().count();
+        let after_count = self.input[cursor..].chars().count();
+        if after_count == 0 {
+            format!("{}█", "•".repeat(before_count))
+        } else {
+            format!("{}▏{}", "•".repeat(before_count), "•".repeat(after_count))
+        }
+    }
+
+    /// Renders the input with cursor constrained to `max_width` display columns.
+    pub fn visible_display(&self, max_width: usize) -> String {
+        let full = self.cursor_display();
+        if max_width == 0 {
+            return String::new();
+        }
+        let mut total = 0usize;
+        for ch in full.chars() {
+            total += UnicodeWidthChar::width(ch).unwrap_or(0);
+        }
+        if total <= max_width {
+            return full;
+        }
+        let cursor = self.cursor.min(self.input.len());
+        let (before, after) = self.input.split_at(cursor);
+        let cursor_glyph = if after.is_empty() { '█' } else { '▏' };
+        let budget = max_width.saturating_sub(1);
+        let mut kept_before = Vec::new();
+        let mut width_before = 0usize;
+        for ch in before.chars().rev() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if width_before + w > budget {
+                break;
+            }
+            width_before += w;
+            kept_before.push(ch);
+        }
+        kept_before.reverse();
+        let mut out: String = kept_before.into_iter().collect();
+        out.push(cursor_glyph);
+        let mut remaining = budget.saturating_sub(width_before);
+        for ch in after.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if w > remaining {
+                break;
+            }
+            remaining -= w;
+            out.push(ch);
+        }
+        out
+    }
+
     pub fn handle_input(&mut self, input: &InputEvent) -> EditEvent {
         match input {
             InputEvent::Paste(text) => {
-                let sanitized = text.replace(['\r', '\n'], "");
+                let sanitized: String = text
+                    .chars()
+                    .filter(|ch| !ch.is_control() || *ch == '\r' || *ch == '\n')
+                    .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+                    .collect();
+                let sanitized = sanitized.trim_matches('\0');
                 if sanitized.is_empty() {
                     return EditEvent::Unhandled;
                 }
-                self.input.insert_str(self.cursor, &sanitized);
+                self.input.insert_str(self.cursor, sanitized);
                 self.cursor += sanitized.len();
                 EditEvent::Changed
             }
             InputEvent::Key(key) => {
-                if key.modifiers.contains(KeyModifiers::ALT) {
+                // Allow Windows AltGr characters (which arrive with CTRL | ALT).
+                let is_alt_gr = key
+                    .modifiers
+                    .contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && matches!(key.code, KeyCode::Char(_));
+                if !is_alt_gr && key.modifiers.contains(KeyModifiers::ALT) {
                     return EditEvent::Unhandled;
                 }
 
-                if key.modifiers.contains(KeyModifiers::CONTROL) {
+                if !is_alt_gr && key.modifiers.contains(KeyModifiers::CONTROL) {
                     return match key.code {
                         KeyCode::Char('a' | 'A') => self.move_home(),
                         KeyCode::Char('e' | 'E') => self.move_end(),
@@ -73,7 +138,7 @@ impl TextEdit {
                     KeyCode::End => self.move_end(),
                     KeyCode::Backspace => self.delete_before_cursor(),
                     KeyCode::Delete => self.delete_at_cursor(),
-                    KeyCode::Char(character) => {
+                    KeyCode::Char(character) if !character.is_control() => {
                         self.input.insert(self.cursor, character);
                         self.cursor += character.len_utf8();
                         EditEvent::Changed
@@ -88,57 +153,59 @@ impl TextEdit {
     fn move_left(&mut self) -> EditEvent {
         if let Some(prev) = self.prev_boundary() {
             self.cursor = prev;
-            EditEvent::Changed
-        } else {
-            EditEvent::Changed
         }
+        EditEvent::Moved
     }
 
     fn move_right(&mut self) -> EditEvent {
         if let Some(next) = self.next_boundary() {
             self.cursor = next;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn move_home(&mut self) -> EditEvent {
         self.cursor = 0;
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn move_end(&mut self) -> EditEvent {
         self.cursor = self.input.len();
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn delete_before_cursor(&mut self) -> EditEvent {
         if let Some(prev) = self.prev_boundary() {
             self.input.drain(prev..self.cursor);
             self.cursor = prev;
+            return EditEvent::Changed;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn delete_at_cursor(&mut self) -> EditEvent {
         if let Some(next) = self.next_boundary() {
             self.input.drain(self.cursor..next);
+            return EditEvent::Changed;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn clear_before_cursor(&mut self) -> EditEvent {
         if self.cursor > 0 {
             self.input.drain(..self.cursor);
             self.cursor = 0;
+            return EditEvent::Changed;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn clear_after_cursor(&mut self) -> EditEvent {
         if self.cursor < self.input.len() {
             self.input.truncate(self.cursor);
+            return EditEvent::Changed;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn delete_word_before_cursor(&mut self) -> EditEvent {
@@ -151,8 +218,9 @@ impl TextEdit {
         if word_start < self.cursor {
             self.input.drain(word_start..self.cursor);
             self.cursor = word_start;
+            return EditEvent::Changed;
         }
-        EditEvent::Changed
+        EditEvent::Moved
     }
 
     fn prev_boundary(&self) -> Option<usize> {

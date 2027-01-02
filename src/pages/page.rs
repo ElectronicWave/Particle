@@ -2,7 +2,7 @@ use crate::t;
 use ratail::{HitMap, InputEvent, KeyChord, KeyHint, MouseKind, NavAction, Page, PageEvent};
 use ratatui::{
     Frame,
-    crossterm::event::KeyCode,
+    crossterm::event::{KeyCode, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     widgets::{Block, Borders, Padding},
 };
@@ -14,7 +14,7 @@ use crate::widgets::panel;
 use crate::widgets::sidebar::Sidebar;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum Focus {
+pub enum Focus {
     Sidebar,
     Content,
 }
@@ -29,82 +29,49 @@ enum ShellTarget {
 fn sidebar_hints() -> Vec<KeyHint> {
     vec![
         KeyHint::label("↑/↓", t!("common.browse")),
+        KeyHint::label("1-6", t!("common.switch_tab")),
         KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.focus")),
     ]
 }
 
-pub struct ShellPage<C> {
+/// Persistent shell layout that renders the sidebar alongside the active tab content.
+pub struct ShellChrome {
     focus: Focus,
-    content: C,
     hits: HitMap<ShellTarget>,
 }
 
-impl<C> ShellPage<C> {
-    pub fn new(content: C) -> Self {
+impl ShellChrome {
+    pub fn new(focus: Focus) -> Self {
         Self {
-            focus: Focus::Sidebar,
-            content,
+            focus,
             hits: HitMap::new(),
         }
     }
 
-    fn on_sidebar_key(&mut self, route: &ShellRoute, key: KeyChord) -> PageEvent<ShellRoute> {
-        match key.code {
-            KeyCode::Down | KeyCode::Char('j') => self.navigate_to(route, route.next()),
-            KeyCode::Up | KeyCode::Char('k') => self.navigate_to(route, route.previous()),
-            KeyCode::Enter | KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
-                self.focus = Focus::Content;
-                PageEvent::Handled
-            }
-            KeyCode::Char(digit @ '1'..='9') => {
-                let index = (digit as usize) - ('1' as usize);
-                if let Some(&target) = ShellRoute::all().get(index) {
-                    self.navigate_to(route, target)
-                } else {
-                    PageEvent::Ignored
-                }
-            }
-            _ => PageEvent::Ignored,
-        }
+    pub fn focus(&self) -> Focus {
+        self.focus
     }
 
-    fn navigate_to(&self, current: &ShellRoute, target: ShellRoute) -> PageEvent<ShellRoute> {
-        if target == *current {
-            PageEvent::Handled
-        } else {
-            PageEvent::Navigate(NavAction::Replace(target))
-        }
-    }
-}
-
-impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for ShellPage<C> {
-    fn init(&mut self, ctx: &Services, route: &ShellRoute) {
-        self.content.init(ctx, route);
+    pub fn set_focus(&mut self, focus: Focus) {
+        self.focus = focus;
     }
 
-    fn resume(&mut self, ctx: &Services, route: &ShellRoute) {
-        self.content.resume(ctx, route);
-    }
-
-    fn pause(&mut self, ctx: &Services, route: &ShellRoute) {
-        self.content.pause(ctx, route);
-    }
-
-    fn dispose(&mut self, ctx: &Services, route: &ShellRoute) {
-        self.content.dispose(ctx, route);
-    }
-
-    fn keybindings(&self, route: &ShellRoute) -> Vec<KeyHint> {
+    pub fn keybindings(
+        &self,
+        route: &ShellRoute,
+        content: &dyn Page<Services, ShellRoute>,
+    ) -> Vec<KeyHint> {
         match self.focus {
             Focus::Sidebar => sidebar_hints(),
-            Focus::Content => self.content.keybindings(route),
+            Focus::Content => content.keybindings(route),
         }
     }
 
-    fn on_input(
+    pub fn on_input(
         &mut self,
         ctx: &Services,
         route: &ShellRoute,
+        content: &mut dyn Page<Services, ShellRoute>,
         input: InputEvent,
     ) -> PageEvent<ShellRoute> {
         if let InputEvent::Mouse(mouse) = input {
@@ -114,12 +81,12 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
             return match hit.id {
                 ShellTarget::Route(target) => match mouse.kind {
                     MouseKind::Click | MouseKind::DoubleClick => {
-                        if target == *route {
+                        if target.index() == route.index() {
                             self.focus = Focus::Content;
                             PageEvent::Handled
                         } else {
                             self.focus = Focus::Sidebar;
-                            self.navigate_to(route, target)
+                            PageEvent::Navigate(NavAction::Replace(target))
                         }
                     }
                     MouseKind::ScrollDown => self.navigate_to(route, route.next()),
@@ -136,7 +103,13 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
                     _ => PageEvent::Ignored,
                 },
                 ShellTarget::Content => {
-                    let focus_changed = self.focus != Focus::Content
+                    let was_unfocused = self.focus != Focus::Content;
+                    let is_focus_click = was_unfocused
+                        && matches!(
+                            mouse.kind,
+                            MouseKind::Click | MouseKind::DoubleClick | MouseKind::RightClick
+                        );
+                    if was_unfocused
                         && matches!(
                             mouse.kind,
                             MouseKind::Click
@@ -144,12 +117,17 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
                                 | MouseKind::RightClick
                                 | MouseKind::ScrollUp
                                 | MouseKind::ScrollDown
-                        );
-                    if focus_changed {
+                        )
+                    {
                         self.focus = Focus::Content;
                     }
-                    match self.content.on_input(ctx, route, InputEvent::Mouse(mouse)) {
-                        PageEvent::Ignored if focus_changed => PageEvent::Handled,
+                    // Consume the focus-transferring click so unfocused SingleClick rows
+                    // (e.g. Settings toggles) are not accidentally triggered on focus.
+                    if is_focus_click && mouse.kind == MouseKind::Click {
+                        return PageEvent::Handled;
+                    }
+                    match content.on_input(ctx, route, InputEvent::Mouse(mouse)) {
+                        PageEvent::Ignored if was_unfocused => PageEvent::Handled,
                         event => event,
                     }
                 }
@@ -163,7 +141,7 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
             },
             Focus::Content => {
                 let is_esc = input == InputEvent::Key(KeyChord::plain(KeyCode::Esc));
-                match self.content.on_input(ctx, route, input) {
+                match content.on_input(ctx, route, input) {
                     PageEvent::Ignored if is_esc => {
                         self.focus = Focus::Sidebar;
                         PageEvent::Handled
@@ -174,11 +152,14 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
         }
     }
 
-    fn poll(&mut self, ctx: &Services, route: &ShellRoute) -> PageEvent<ShellRoute> {
-        self.content.poll(ctx, route)
-    }
-
-    fn render(&mut self, ctx: &Services, route: &ShellRoute, frame: &mut Frame, area: Rect) {
+    pub fn render(
+        &mut self,
+        ctx: &Services,
+        route: &ShellRoute,
+        content: &mut dyn Page<Services, ShellRoute>,
+        frame: &mut Frame,
+        area: Rect,
+    ) {
         self.hits.clear();
         let theme = ctx.ui().theme();
         let [sidebar_area, _gutter, content_area] = Layout::horizontal([
@@ -207,13 +188,14 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
             .borders(Borders::ALL)
             .padding(Padding::horizontal(1))
             .inner(sidebar_area);
-        for (index, item_route) in ShellRoute::all().iter().enumerate() {
-            if (index as u16) >= sidebar_inner.height {
+        let scroll_offset = Sidebar::scroll_offset(route.index(), sidebar_inner.height);
+        for (row_offset, item_route) in ShellRoute::all().iter().skip(scroll_offset).enumerate() {
+            if (row_offset as u16) >= sidebar_inner.height {
                 break;
             }
             let row = Rect::new(
                 sidebar_inner.x,
-                sidebar_inner.y + index as u16,
+                sidebar_inner.y + row_offset as u16,
                 sidebar_inner.width,
                 1,
             );
@@ -222,7 +204,41 @@ impl<C: Page<Services, ShellRoute> + 'static> Page<Services, ShellRoute> for She
 
         self.hits.register(content_area, ShellTarget::Content);
         let inner = panel::render(frame, content_area, theme, self.focus == Focus::Content);
-        self.content.render(ctx, route, frame, inner);
+        content.render(ctx, route, frame, inner);
+    }
+
+    fn on_sidebar_key(&mut self, route: &ShellRoute, key: KeyChord) -> PageEvent<ShellRoute> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return PageEvent::Ignored;
+        }
+        match key.code {
+            KeyCode::Down | KeyCode::Char('j') => self.navigate_to(route, route.next()),
+            KeyCode::Up | KeyCode::Char('k') => self.navigate_to(route, route.previous()),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Tab | KeyCode::Char('l') => {
+                self.focus = Focus::Content;
+                PageEvent::Handled
+            }
+            KeyCode::Char(digit @ '1'..='9') => {
+                let index = (digit as usize) - ('1' as usize);
+                if let Some(&target) = ShellRoute::all().get(index) {
+                    self.navigate_to(route, target)
+                } else {
+                    PageEvent::Ignored
+                }
+            }
+            _ => PageEvent::Ignored,
+        }
+    }
+
+    fn navigate_to(&self, current: &ShellRoute, target: ShellRoute) -> PageEvent<ShellRoute> {
+        if target.index() == current.index() {
+            PageEvent::Handled
+        } else {
+            PageEvent::Navigate(NavAction::Replace(target))
+        }
     }
 }
 

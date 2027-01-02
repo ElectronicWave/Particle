@@ -3,21 +3,157 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use jiff::{Timestamp, tz::TimeZone};
-use quick_xml::{
-    XmlVersion,
-    escape::{resolve_predefined_entity, unescape},
-    events::{BytesStart, Event},
-    reader::Reader,
-};
 
 const LOG_RETENTION: usize = 10;
-const FILE_TIME_FORMAT: &str = "%Y-%m-%d_%H-%M-%S-%3f";
-const DISPLAY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+struct LocalDateTime {
+    year: u16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    millis: u16,
+    offset_minutes: i32,
+}
+
+impl LocalDateTime {
+    fn from_system_time(time: SystemTime) -> Result<Self> {
+        Self::from_unix_millis(system_time_to_unix_millis(time)?)
+    }
+
+    #[cfg(windows)]
+    fn from_unix_millis(unix_millis: i64) -> Result<Self> {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        };
+
+        const UNIX_EPOCH_IN_100NS: i128 = 116_444_736_000_000_000;
+        const TICKS_PER_MILLI: i128 = 10_000;
+        const TICKS_PER_MINUTE: i128 = 600_000_000;
+
+        let utc_ticks = i128::from(unix_millis)
+            .checked_mul(TICKS_PER_MILLI)
+            .and_then(|v| v.checked_add(UNIX_EPOCH_IN_100NS))
+            .ok_or_else(|| anyhow!("timestamp is out of range"))?;
+        let utc_ticks_u64 =
+            u64::try_from(utc_ticks).map_err(|_| anyhow!("timestamp is out of range"))?;
+        let utc_ft = FILETIME {
+            dwLowDateTime: utc_ticks_u64 as u32,
+            dwHighDateTime: (utc_ticks_u64 >> 32) as u32,
+        };
+
+        let mut utc_st = SYSTEMTIME::default();
+        let mut local_st = SYSTEMTIME::default();
+        let mut local_ft = FILETIME::default();
+        // SAFETY: All pointers reference valid stack-allocated Win32 structs.
+        unsafe {
+            FileTimeToSystemTime(&utc_ft, &mut utc_st)
+                .context("failed to convert UTC file time")?;
+            SystemTimeToTzSpecificLocalTime(None, &utc_st, &mut local_st)
+                .context("failed to convert UTC time to local timezone")?;
+            SystemTimeToFileTime(&local_st, &mut local_ft)
+                .context("failed to compute local timezone offset")?;
+        }
+
+        let local_ticks =
+            (u64::from(local_ft.dwHighDateTime) << 32) | u64::from(local_ft.dwLowDateTime);
+        let offset_minutes = ((i128::from(local_ticks) - utc_ticks) / TICKS_PER_MINUTE) as i32;
+
+        Ok(Self {
+            year: local_st.wYear,
+            month: local_st.wMonth,
+            day: local_st.wDay,
+            hour: local_st.wHour,
+            minute: local_st.wMinute,
+            second: local_st.wSecond,
+            millis: local_st.wMilliseconds,
+            offset_minutes,
+        })
+    }
+
+    #[cfg(unix)]
+    fn from_unix_millis(unix_millis: i64) -> Result<Self> {
+        let secs = unix_millis.div_euclid(1_000);
+        let millis = unix_millis.rem_euclid(1_000) as u16;
+        let time_t = libc::time_t::try_from(secs).map_err(|_| anyhow!("timestamp out of range"))?;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        // SAFETY: `time_t` and `tm` are valid stack pointers for `localtime_r`.
+        let ptr = unsafe { libc::localtime_r(&time_t, tm.as_mut_ptr()) };
+        if ptr.is_null() {
+            bail!("failed to convert timestamp to local timezone");
+        }
+        // SAFETY: `localtime_r` returned non-null, so `tm` is initialized.
+        let tm = unsafe { tm.assume_init() };
+        Ok(Self {
+            year: u16::try_from(tm.tm_year + 1900).unwrap_or(0),
+            month: u16::try_from(tm.tm_mon + 1).unwrap_or(1),
+            day: u16::try_from(tm.tm_mday).unwrap_or(1),
+            hour: u16::try_from(tm.tm_hour).unwrap_or(0),
+            minute: u16::try_from(tm.tm_min).unwrap_or(0),
+            second: u16::try_from(tm.tm_sec).unwrap_or(0),
+            millis,
+            offset_minutes: (tm.tm_gmtoff / 60) as i32,
+        })
+    }
+
+    fn format_display(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+
+    fn format_filename(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}-{:03}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, self.millis
+        )
+    }
+
+    fn format_rfc3339(&self) -> String {
+        let sign = if self.offset_minutes < 0 { '-' } else { '+' };
+        let abs = self.offset_minutes.unsigned_abs();
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}{:02}:{:02}",
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+            self.millis,
+            sign,
+            abs / 60,
+            abs % 60
+        )
+    }
+
+    fn format_hms(&self) -> String {
+        format!("{:02}:{:02}:{:02}", self.hour, self.minute, self.second)
+    }
+}
+
+fn system_time_to_unix_millis(time: SystemTime) -> Result<i64> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => {
+            i64::try_from(duration.as_millis()).map_err(|_| anyhow!("timestamp is out of range"))
+        }
+        Err(error) => {
+            let duration = error.duration();
+            let millis = i64::try_from(duration.as_millis())
+                .map_err(|_| anyhow!("timestamp is out of range"))?;
+            millis
+                .checked_neg()
+                .ok_or_else(|| anyhow!("timestamp is out of range"))
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogFile {
@@ -78,22 +214,26 @@ pub fn log_directory(storage_root: &Path, instance_name: &str) -> PathBuf {
         .join(instance_name)
 }
 
+fn validated_log_directory(storage_root: &Path, instance_name: &str) -> Result<PathBuf> {
+    crate::app::config::validate_instance_name(instance_name)?;
+    Ok(log_directory(storage_root, instance_name))
+}
+
 pub fn list_logs(storage_root: &Path, instance_name: &str) -> Result<Vec<LogFile>> {
-    let root = log_directory(storage_root, instance_name);
+    let root = validated_log_directory(storage_root, instance_name)?;
     let mut entries = collect_log_files(&root)?;
-    entries.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
-    Ok(entries
+    entries.sort_unstable_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    entries
         .into_iter()
         .map(|(path, started_at)| {
-            let timestamp =
-                Timestamp::try_from(started_at).context("failed to convert launch log time")?;
-            let display_time = timestamp
-                .to_zoned_datetime(TimeZone::system())
-                .strftime(DISPLAY_TIME_FORMAT)
-                .to_string();
+            let display_time = display_time_from_filename(&path).unwrap_or_else(|| {
+                LocalDateTime::from_system_time(started_at)
+                    .map(|local| local.format_display())
+                    .unwrap_or_else(|_| "?".to_owned())
+            });
             Ok(LogFile { path, display_time })
         })
-        .collect::<Result<Vec<_>>>()?)
+        .collect()
 }
 
 pub fn latest_launches(storage_root: &Path) -> Result<HashMap<String, SystemTime>> {
@@ -111,29 +251,22 @@ pub fn latest_launches(storage_root: &Path) -> Result<HashMap<String, SystemTime
     };
     let mut latest = HashMap::new();
     for entry in entries {
-        let entry = entry.with_context(|| {
-            format!(
-                "failed to read instance launch log entry in {}",
-                root.display()
-            )
-        })?;
-        let file_type = entry.file_type().with_context(|| {
-            format!(
-                "failed to inspect instance launch log entry: {}",
-                entry.path().display()
-            )
-        })?;
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         if !file_type.is_dir() {
             continue;
         }
-        let instance_name = entry.file_name().into_string().map_err(|name| {
-            anyhow!(
-                "instance launch log directory name is not valid UTF-8: {:?}",
-                name
-            )
-        })?;
-        let started_at = collect_log_files(&entry.path())?
+        let Ok(instance_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let started_at = collect_log_files(&entry.path())
+            .ok()
             .into_iter()
+            .flatten()
             .map(|(_, started_at)| started_at)
             .max();
         if let Some(started_at) = started_at {
@@ -148,27 +281,20 @@ pub fn create_log_file(
     instance_name: &str,
     started_at: SystemTime,
 ) -> Result<(PathBuf, File)> {
-    let root = log_directory(storage_root, instance_name);
+    let root = validated_log_directory(storage_root, instance_name)?;
     fs::create_dir_all(&root)
         .with_context(|| format!("failed to create log directory: {}", root.display()))?;
-    if let Err(error) = prune_logs(&root, LOG_RETENTION.saturating_sub(1)) {
-        eprintln!(
-            "warning: failed to prune old launch logs in {}: {error:#}",
-            root.display()
-        );
-    }
+    let _ = prune_logs(&root, LOG_RETENTION.saturating_sub(1));
 
-    let timestamp =
-        Timestamp::try_from(started_at).context("failed to convert launch start time")?;
+    let base_millis =
+        system_time_to_unix_millis(started_at).context("failed to convert launch start time")?;
     for offset in 0..=999 {
-        let millisecond = timestamp
-            .as_millisecond()
+        let millisecond = base_millis
             .checked_add(offset)
             .context("launch timestamp is out of range")?;
-        let timestamp = Timestamp::from_millisecond(millisecond)
+        let local = LocalDateTime::from_unix_millis(millisecond)
             .context("failed to construct launch timestamp")?;
-        let local = timestamp.to_zoned_datetime(TimeZone::system());
-        let path = root.join(format!("{}.log", local.strftime(FILE_TIME_FORMAT)));
+        let path = root.join(format!("{}.log", local.format_filename()));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -184,10 +310,21 @@ pub fn create_log_file(
     ))
 }
 
+pub fn remove_instance_logs(storage_root: &Path, instance_name: &str) -> Result<()> {
+    let root = validated_log_directory(storage_root, instance_name)?;
+    match fs::remove_dir_all(&root) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).with_context(|| format!("failed to remove launch logs: {}", root.display()))
+        }
+    }
+}
+
 pub fn format_timestamp(time: SystemTime) -> Result<String> {
-    let timestamp = Timestamp::try_from(time).context("failed to convert launch start time")?;
-    let local = timestamp.to_zoned_datetime(TimeZone::system());
-    Ok(local.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string())
+    let local =
+        LocalDateTime::from_system_time(time).context("failed to convert launch start time")?;
+    Ok(local.format_rfc3339())
 }
 
 pub struct LogBuffer {
@@ -201,7 +338,71 @@ pub struct LogBuffer {
     parser: LogParser,
 }
 
+pub enum LogAppend {
+    Unchanged,
+    Bytes(Vec<u8>),
+    Reloaded(LogBuffer),
+}
+
 impl LogBuffer {
+    pub fn byte_offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn read_append(
+        path: &Path,
+        offset: u64,
+        max_bytes: usize,
+        streaming: bool,
+    ) -> Result<LogAppend> {
+        let mut file = File::open(path)
+            .with_context(|| format!("failed to open launch log: {}", path.display()))?;
+        let length = file
+            .metadata()
+            .with_context(|| format!("failed to inspect launch log: {}", path.display()))?
+            .len();
+        if length < offset {
+            return Err(anyhow!(
+                "launch log shrank while it was open: {}",
+                path.display()
+            ));
+        }
+        if length == offset {
+            return Ok(LogAppend::Unchanged);
+        }
+
+        let delta = length - offset;
+        let max_bytes_u64 = u64::try_from(max_bytes.max(1)).unwrap_or(u64::MAX);
+        if delta > max_bytes_u64 {
+            return Ok(LogAppend::Reloaded(Self::load(path, max_bytes, streaming)?));
+        }
+
+        file.seek(SeekFrom::Start(offset))
+            .with_context(|| format!("failed to seek launch log: {}", path.display()))?;
+        let mut bytes = Vec::with_capacity(usize::try_from(delta).unwrap_or(0));
+        (&mut file)
+            .take(delta)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("failed to read launch log: {}", path.display()))?;
+        Ok(LogAppend::Bytes(bytes))
+    }
+
+    pub fn apply_append(&mut self, append: LogAppend) -> bool {
+        match append {
+            LogAppend::Unchanged => false,
+            LogAppend::Reloaded(buffer) => {
+                *self = buffer;
+                true
+            }
+            LogAppend::Bytes(bytes) => {
+                self.offset = self.offset.saturating_add(bytes.len() as u64);
+                self.feed_bytes(&bytes);
+                self.trim_to_budget();
+                true
+            }
+        }
+    }
+
     pub fn load(path: &Path, max_bytes: usize, streaming: bool) -> Result<Self> {
         let mut file = File::open(path)
             .with_context(|| format!("failed to open launch log: {}", path.display()))?;
@@ -237,43 +438,6 @@ impl LogBuffer {
         buffer.trim_to_budget();
         buffer.offset = offset;
         Ok(buffer)
-    }
-
-    pub fn append(&mut self, path: &Path) -> Result<bool> {
-        let mut file = File::open(path)
-            .with_context(|| format!("failed to open launch log: {}", path.display()))?;
-        let length = file
-            .metadata()
-            .with_context(|| format!("failed to inspect launch log: {}", path.display()))?
-            .len();
-        if length < self.offset {
-            return Err(anyhow!(
-                "launch log shrank while it was open: {}",
-                path.display()
-            ));
-        }
-        if length == self.offset {
-            return Ok(false);
-        }
-
-        let delta = length - self.offset;
-        let max_bytes_u64 = u64::try_from(self.max_bytes).unwrap_or(u64::MAX);
-        if delta > max_bytes_u64 {
-            *self = Self::load(path, self.max_bytes, true)?;
-            return Ok(true);
-        }
-
-        file.seek(SeekFrom::Start(self.offset))
-            .with_context(|| format!("failed to seek launch log: {}", path.display()))?;
-        let mut bytes = Vec::with_capacity(usize::try_from(delta).unwrap_or(0));
-        (&mut file)
-            .take(delta)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("failed to read launch log: {}", path.display()))?;
-        self.offset = self.offset.saturating_add(bytes.len() as u64);
-        self.feed_bytes(&bytes);
-        self.trim_to_budget();
-        Ok(true)
     }
 
     pub fn complete(&mut self) {
@@ -416,14 +580,38 @@ pub fn rename_instance_logs(
     current_name: &str,
     next_name: &str,
 ) -> Result<()> {
-    let source = log_directory(storage_root, current_name);
-    let target = log_directory(storage_root, next_name);
+    let source = validated_log_directory(storage_root, current_name)?;
+    let target = validated_log_directory(storage_root, next_name)?;
     if source == target || !source.exists() {
         return Ok(());
     }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("failed to create log directory: {}", parent.display()))?;
+    }
+    if current_name.eq_ignore_ascii_case(next_name) {
+        let temp = log_directory(
+            storage_root,
+            &format!(".rename-{}-{}", std::process::id(), current_name),
+        );
+        fs::rename(&source, &temp).with_context(|| {
+            format!(
+                "failed to stage log directory rename '{}' -> '{}'",
+                source.display(),
+                temp.display()
+            )
+        })?;
+        if let Err(error) = fs::rename(&temp, &target) {
+            let _ = fs::rename(&temp, &source);
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to finish log directory rename '{}' -> '{}'",
+                    temp.display(),
+                    target.display()
+                )
+            });
+        }
+        return Ok(());
     }
     if !target.exists() {
         return fs::rename(&source, &target).with_context(|| {
@@ -456,12 +644,7 @@ pub fn rename_instance_logs(
     for (from, to) in moves {
         if let Err(error) = fs::rename(&from, &to) {
             for (moved_from, moved_to) in performed.iter().rev() {
-                if let Err(rollback_error) = fs::rename(moved_to, moved_from) {
-                    eprintln!(
-                        "warning: failed to restore launch log '{}': {rollback_error}",
-                        moved_from.display()
-                    );
-                }
+                let _ = fs::rename(moved_to, moved_from);
             }
             return Err(error).with_context(|| {
                 format!(
@@ -578,8 +761,6 @@ fn emit_raw_event(xml: &str, emit: &mut impl FnMut(LogLine)) {
 }
 
 fn parse_log_event(xml: &str) -> Result<Vec<LogLine>, String> {
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
     let mut attributes = EventAttributes::default();
     let mut message = String::new();
     let mut throwable = String::new();
@@ -588,63 +769,75 @@ fn parse_log_event(xml: &str) -> Result<Vec<LogLine>, String> {
     let mut capture = Capture::None;
     let mut saw_event = false;
 
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(start)) => match start.name().as_ref() {
+    let mut rest = xml;
+    while !rest.is_empty() {
+        if let Some(after_cdata) = rest.strip_prefix("<![CDATA[") {
+            let Some(end) = after_cdata.find("]]>") else {
+                return Err("unterminated CDATA section".to_owned());
+            };
+            if let Some(target) = capture_target(capture, &mut message, &mut throwable) {
+                push_xml10_raw(target, &after_cdata[..end], XmlWhitespace::PreserveNewlines);
+            }
+            rest = &after_cdata[end + 3..];
+            continue;
+        }
+        if let Some(after_comment) = rest.strip_prefix("<!--") {
+            let Some(end) = after_comment.find("-->") else {
+                return Err("unterminated XML comment".to_owned());
+            };
+            rest = &after_comment[end + 3..];
+            continue;
+        }
+        if let Some(after_pi) = rest.strip_prefix("<?") {
+            let Some(end) = after_pi.find("?>") else {
+                return Err("unterminated XML processing instruction".to_owned());
+            };
+            rest = &after_pi[end + 2..];
+            continue;
+        }
+        if let Some(after_lt) = rest.strip_prefix('<') {
+            let (tag_body, next_rest) = split_xml_tag(after_lt)?;
+            rest = next_rest;
+            if let Some(end_name) = tag_body.strip_prefix('/') {
+                match end_name.trim() {
+                    "log4j:Message" | "log4j:Throwable" => capture = Capture::None,
+                    _ => {}
+                }
+                continue;
+            }
+            let (raw_body, is_empty) = match tag_body.strip_suffix('/') {
+                Some(stripped) => (stripped, true),
+                None => (tag_body, false),
+            };
+            let trimmed = raw_body.trim();
+            let name_end = trimmed
+                .find(|ch: char| ch.is_ascii_whitespace())
+                .unwrap_or(trimmed.len());
+            let name = &trimmed[..name_end];
+            let attr_slice = &trimmed[name_end..];
+            match name {
                 "log4j:Event" => {
-                    attributes = EventAttributes::from_start(&start)?;
+                    attributes = EventAttributes::parse(attr_slice)?;
                     saw_event = true;
                 }
-                "log4j:Message" => {
+                "log4j:Message" if !is_empty => {
                     capture = Capture::Message;
                     message_present = true;
                 }
-                "log4j:Throwable" => {
+                "log4j:Throwable" if !is_empty => {
                     capture = Capture::Throwable;
                     throwable_present = true;
                 }
                 _ => {}
-            },
-            Ok(Event::Empty(start)) => {
-                if start.name().as_ref() == "log4j:Event" {
-                    attributes = EventAttributes::from_start(&start)?;
-                    saw_event = true;
-                }
             }
-            Ok(Event::End(end)) => match end.name().as_ref() {
-                "log4j:Message" | "log4j:Throwable" => capture = Capture::None,
-                _ => {}
-            },
-            Ok(Event::Text(text)) => {
-                if let Some(target) = capture_target(capture, &mut message, &mut throwable) {
-                    let content = text.xml10_content();
-                    let decoded = unescape(content.as_ref())
-                        .map(|value| value.into_owned())
-                        .unwrap_or_else(|_| content.into_owned());
-                    target.push_str(&decoded);
-                }
-            }
-            Ok(Event::CData(data)) => {
-                if let Some(target) = capture_target(capture, &mut message, &mut throwable) {
-                    target.push_str(&data.xml10_content());
-                }
-            }
-            Ok(Event::GeneralRef(reference)) => {
-                if let Some(target) = capture_target(capture, &mut message, &mut throwable) {
-                    let resolved = match reference.resolve_char_ref() {
-                        Ok(Some(character)) => character.to_string(),
-                        Ok(None) => resolve_predefined_entity(reference.as_ref())
-                            .map(ToOwned::to_owned)
-                            .unwrap_or_else(|| format!("&{};", reference.as_ref())),
-                        Err(_) => format!("&{};", reference.as_ref()),
-                    };
-                    target.push_str(&resolved);
-                }
-            }
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(error) => return Err(error.to_string()),
+            continue;
         }
+
+        let next_tag = rest.find('<').unwrap_or(rest.len());
+        if let Some(target) = capture_target(capture, &mut message, &mut throwable) {
+            push_xml10_unescaped(target, &rest[..next_tag], XmlWhitespace::PreserveNewlines);
+        }
+        rest = &rest[next_tag..];
     }
 
     if !saw_event {
@@ -656,13 +849,8 @@ fn parse_log_event(xml: &str) -> Result<Vec<LogLine>, String> {
     let thread = attributes.thread.as_deref().unwrap_or("?");
     let time = attributes
         .timestamp
-        .and_then(|timestamp| Timestamp::from_millisecond(timestamp).ok())
-        .map(|timestamp| {
-            timestamp
-                .to_zoned_datetime(TimeZone::system())
-                .strftime("%H:%M:%S")
-                .to_string()
-        });
+        .and_then(|timestamp| LocalDateTime::from_unix_millis(timestamp).ok())
+        .map(|local| local.format_hms());
     let prefix = match time {
         Some(time) => format!("[{time}] [{thread}/{level_label}]: "),
         None => format!("[{thread}/{level_label}]: "),
@@ -752,16 +940,124 @@ struct EventAttributes {
     thread: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum XmlWhitespace {
+    PreserveNewlines,
+    CollapseToSpace,
+}
+
+fn split_xml_tag(after_lt: &str) -> Result<(&str, &str), String> {
+    let mut quote: Option<u8> = None;
+    for (index, &byte) in after_lt.as_bytes().iter().enumerate() {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Ok((&after_lt[..index], &after_lt[index + 1..])),
+            None => {}
+        }
+    }
+    Err("unterminated XML tag".to_owned())
+}
+
+fn push_xml_entity(target: &mut String, entity: &str) -> bool {
+    match entity {
+        "lt" => target.push('<'),
+        "gt" => target.push('>'),
+        "amp" => target.push('&'),
+        "apos" => target.push('\''),
+        "quot" => target.push('"'),
+        _ => {
+            let Some(digits) = entity.strip_prefix('#') else {
+                return false;
+            };
+            let code = if let Some(hex) = digits.strip_prefix(['x', 'X']) {
+                u32::from_str_radix(hex, 16).ok()
+            } else {
+                digits.parse::<u32>().ok()
+            };
+            let Some(ch) = code.and_then(char::from_u32) else {
+                return false;
+            };
+            target.push(ch);
+        }
+    }
+    true
+}
+
+fn push_xml10_raw(target: &mut String, text: &str, whitespace: XmlWhitespace) {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                match whitespace {
+                    XmlWhitespace::PreserveNewlines => target.push('\n'),
+                    XmlWhitespace::CollapseToSpace => target.push(' '),
+                }
+            }
+            '\n' | '\t' if matches!(whitespace, XmlWhitespace::CollapseToSpace) => {
+                target.push(' ');
+            }
+            other => target.push(other),
+        }
+    }
+}
+
+fn push_xml10_unescaped(target: &mut String, mut text: &str, whitespace: XmlWhitespace) {
+    while let Some(amp) = text.find('&') {
+        push_xml10_raw(target, &text[..amp], whitespace);
+        let after_amp = &text[amp + 1..];
+        let Some(semi) = after_amp.find(';') else {
+            target.push('&');
+            text = after_amp;
+            continue;
+        };
+        let entity = &after_amp[..semi];
+        if !entity.is_empty()
+            && !entity.contains(['&', '<', '>', ' ', '\t', '\r', '\n'])
+            && push_xml_entity(target, entity)
+        {
+            text = &after_amp[semi + 1..];
+        } else {
+            target.push('&');
+            text = after_amp;
+        }
+    }
+    push_xml10_raw(target, text, whitespace);
+}
+
 impl EventAttributes {
-    fn from_start(start: &BytesStart<'_>) -> Result<Self, String> {
+    fn parse(mut input: &str) -> Result<Self, String> {
         let mut attributes = Self::default();
-        for attribute in start.attributes() {
-            let attribute = attribute.map_err(|error| error.to_string())?;
-            let value = attribute
-                .normalized_value(XmlVersion::Implicit1_0)
-                .map_err(|error| error.to_string())?
-                .into_owned();
-            match attribute.key.as_ref() {
+        loop {
+            input = input.trim_start();
+            if input.is_empty() {
+                break;
+            }
+            let eq = input
+                .find('=')
+                .ok_or_else(|| "malformed XML attribute".to_owned())?;
+            let key = input[..eq].trim();
+            input = input[eq + 1..].trim_start();
+            let quote = input
+                .as_bytes()
+                .first()
+                .copied()
+                .filter(|b| *b == b'"' || *b == b'\'')
+                .ok_or_else(|| "missing XML attribute quote".to_owned())?;
+            let after_open = &input[1..];
+            let close = after_open
+                .find(quote as char)
+                .ok_or_else(|| "unterminated XML attribute value".to_owned())?;
+            let raw_value = &after_open[..close];
+            input = &after_open[close + 1..];
+
+            let mut value = String::with_capacity(raw_value.len());
+            push_xml10_unescaped(&mut value, raw_value, XmlWhitespace::CollapseToSpace);
+            match key {
                 "timestamp" => attributes.timestamp = value.parse::<i64>().ok(),
                 "level" => attributes.level = Some(value),
                 "thread" => attributes.thread = Some(value),
@@ -789,18 +1085,148 @@ fn collect_log_files(root: &Path) -> Result<Vec<(PathBuf, SystemTime)>> {
         if path.extension().and_then(|extension| extension.to_str()) != Some("log") {
             continue;
         }
-        let modified = fs::metadata(&path)
-            .with_context(|| format!("failed to inspect launch log: {}", path.display()))?
-            .modified()
-            .with_context(|| format!("failed to read launch log time: {}", path.display()))?;
-        logs.push((path, modified));
+        let started_at = read_header_started_at(&path).or_else(|| {
+            fs::metadata(&path)
+                .ok()
+                .and_then(|metadata| metadata.modified().ok())
+        });
+        if let Some(started_at) = started_at {
+            logs.push((path, started_at));
+        }
     }
     Ok(logs)
 }
 
+fn display_time_from_filename(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let bytes = stem.as_bytes();
+    // Format: YYYY-MM-DD_HH-MM-SS-mmm (23 bytes)
+    if bytes.len() != 23
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'_'
+        || bytes[13] != b'-'
+        || bytes[16] != b'-'
+        || bytes[19] != b'-'
+    {
+        return None;
+    }
+    if !stem[..4].bytes().all(|b| b.is_ascii_digit())
+        || !stem[5..7].bytes().all(|b| b.is_ascii_digit())
+        || !stem[8..10].bytes().all(|b| b.is_ascii_digit())
+        || !stem[11..13].bytes().all(|b| b.is_ascii_digit())
+        || !stem[14..16].bytes().all(|b| b.is_ascii_digit())
+        || !stem[17..19].bytes().all(|b| b.is_ascii_digit())
+        || !stem[20..23].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-{} {}:{}:{}",
+        &stem[0..4],
+        &stem[5..7],
+        &stem[8..10],
+        &stem[11..13],
+        &stem[14..16],
+        &stem[17..19]
+    ))
+}
+
+fn read_header_started_at(path: &Path) -> Option<SystemTime> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    for _ in 0..5 {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if let Some(raw) = line.trim().strip_prefix("started_at:") {
+            return parse_rfc3339_system_time(raw.trim());
+        }
+    }
+    None
+}
+
+fn parse_rfc3339_system_time(raw: &str) -> Option<SystemTime> {
+    // Expected: YYYY-MM-DDTHH:MM:SS(.mmm)?(Z|±HH:MM)
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    let year: i64 = raw[0..4].parse().ok()?;
+    let month: u32 = raw[5..7].parse().ok()?;
+    let day: u32 = raw[8..10].parse().ok()?;
+    let hour: i64 = raw[11..13].parse().ok()?;
+    let minute: i64 = raw[14..16].parse().ok()?;
+    let second: i64 = raw[17..19].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+
+    let mut rest = &raw[19..];
+    let millis: i64 = if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return None;
+        }
+        let frac = &after_dot[..digits.min(3)];
+        let mut value: i64 = frac.parse().ok()?;
+        for _ in frac.len()..3 {
+            value *= 10;
+        }
+        rest = &after_dot[digits..];
+        value
+    } else {
+        0
+    };
+
+    let offset_secs: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6 && (rest.starts_with('+') || rest.starts_with('-')) {
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let oh: i64 = rest[1..3].parse().ok()?;
+        let om: i64 = rest[4..6].parse().ok()?;
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+
+    let days = days_from_civil(year, month, day);
+    let unix_secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)?
+        .checked_sub(offset_secs)?;
+    let unix_millis = unix_secs.checked_mul(1_000)?.checked_add(millis)?;
+    if unix_millis >= 0 {
+        UNIX_EPOCH.checked_add(std::time::Duration::from_millis(unix_millis as u64))
+    } else {
+        UNIX_EPOCH.checked_sub(std::time::Duration::from_millis(unix_millis.unsigned_abs()))
+    }
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 fn prune_logs(root: &Path, keep: usize) -> Result<()> {
     let mut logs = collect_log_files(root)?;
-    logs.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    logs.sort_unstable_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
     let remove_count = logs.len().saturating_sub(keep);
     for (path, _) in logs.into_iter().take(remove_count) {
         fs::remove_file(&path)
@@ -897,4 +1323,46 @@ fn align_truncated_tail(bytes: &[u8]) -> usize {
         cursor = end + 1;
     }
     first_close.unwrap_or(start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_filename_and_rfc3339_timestamps_parse_accurately() {
+        let path = PathBuf::from("2026-05-12_14-30-05-123.log");
+        assert_eq!(
+            display_time_from_filename(&path).as_deref(),
+            Some("2026-05-12 14:30:05")
+        );
+
+        let epoch = parse_rfc3339_system_time("1970-01-01T00:00:00.000+00:00").unwrap();
+        assert_eq!(epoch, UNIX_EPOCH);
+
+        let offset = parse_rfc3339_system_time("1970-01-01T08:00:00.500+08:00").unwrap();
+        assert_eq!(
+            offset.duration_since(UNIX_EPOCH).unwrap(),
+            std::time::Duration::from_millis(500)
+        );
+    }
+
+    #[test]
+    fn log4j_xml_parser_handles_cdata_entities_and_throwables() {
+        let xml = r#"<log4j:Event logger="mc" timestamp="0" level="ERROR" thread="Render -> main">
+            <log4j:Message><![CDATA[Hello <world>]]>&amp;&#65;&#x42;&unknown;</log4j:Message>
+            <log4j:Throwable><![CDATA[java.lang.RuntimeException: boom
+    at Main.run(Main.java:1)]]></log4j:Throwable>
+        </log4j:Event>"#;
+        let lines = parse_log_event(xml).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].level, Some(LogLevel::Error));
+        assert!(
+            lines[0]
+                .text
+                .contains("[Render -> main/ERROR]: Hello <world>&AB&unknown;")
+        );
+        assert_eq!(lines[1].text, "java.lang.RuntimeException: boom");
+        assert_eq!(lines[2].text, "    at Main.run(Main.java:1)");
+    }
 }

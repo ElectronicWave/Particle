@@ -25,6 +25,7 @@ use crate::widgets::{
     list::{ClickActivation, ListAction, ListSelection},
     spinner,
     stepper::StepPart,
+    text_edit::{EditEvent, TextEdit},
 };
 
 use super::pane::{self, PaneAreas, PaneEvent, RowHint, SettingsPane};
@@ -41,6 +42,7 @@ pub(super) struct RuntimePane {
     selected: ListSelection,
     runtime_dropdown: Option<Dropdown<RuntimeChoice>>,
     picker: Option<FilePicker>,
+    edit: Option<TextEdit>,
     custom_runtime_paths: Vec<PathBuf>,
     steppers: HitMap<(usize, StepPart)>,
     error: Option<String>,
@@ -49,9 +51,10 @@ pub(super) struct RuntimePane {
 impl Default for RuntimePane {
     fn default() -> Self {
         Self {
-            selected: ListSelection::clamp().with_click_activation(ClickActivation::SingleClick),
+            selected: ListSelection::clamp().with_click_activation(ClickActivation::Single),
             runtime_dropdown: None,
             picker: None,
+            edit: None,
             custom_runtime_paths: Vec::new(),
             steppers: HitMap::new(),
             error: None,
@@ -81,16 +84,31 @@ impl SettingsPane for RuntimePane {
             .data
             .map(|runtimes| runtimes.as_slice())
             .unwrap_or(&[]);
-        let java = choice_label(&current_choice(&config), runtimes);
+        let java = choice_label(
+            &current_choice(&config),
+            runtimes,
+            &config.custom_runtime_paths,
+        );
         let validation = config.runtime_validation.label().into_owned();
-        let rows = vec![
+        let java_row = if let Some(edit) = &self.edit {
+            pane::row(
+                0,
+                self.selected.index(),
+                &t!("settings.java_runtime"),
+                edit.cursor_display(),
+                theme,
+            )
+        } else {
             pane::stepper_row(
                 0,
                 self.selected.index(),
                 &t!("settings.java_runtime"),
                 &java,
                 theme,
-            ),
+            )
+        };
+        let rows = vec![
+            java_row,
             pane::stepper_row(
                 1,
                 self.selected.index(),
@@ -102,15 +120,17 @@ impl SettingsPane for RuntimePane {
 
         pane::render_rows(frame, areas.body, rows, &mut self.selected, theme);
         let offset = self.selected.offset();
-        pane::register_stepper(
-            areas.body,
-            offset,
-            0,
-            &java,
-            theme,
-            &mut self.steppers,
-            |part| (0, part),
-        );
+        if self.edit.is_none() {
+            pane::register_stepper(
+                areas.body,
+                offset,
+                0,
+                &java,
+                theme,
+                &mut self.steppers,
+                |part| (0, part),
+            );
+        }
         pane::register_stepper(
             areas.body,
             offset,
@@ -131,6 +151,9 @@ impl SettingsPane for RuntimePane {
     }
 
     fn on_input(&mut self, ctx: &Services, input: InputEvent) -> PaneEvent {
+        if self.edit.is_some() {
+            return self.on_edit_input(ctx, input);
+        }
         if let Some(popup) = &mut self.picker {
             return match popup.on_input(ctx, input) {
                 ModalOutcome::Ignored => PaneEvent::Ignored,
@@ -217,12 +240,28 @@ impl SettingsPane for RuntimePane {
                 self.adjust(ctx, true);
                 PaneEvent::Handled
             }
+            KeyCode::Char('e' | 'E')
+                if self.selected.index() == 0
+                    && !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let initial = ctx
+                    .config()
+                    .snapshot()
+                    .java_runtime_path
+                    .map(|p| simplified_path(&p).display().to_string())
+                    .unwrap_or_default();
+                self.error = None;
+                self.edit = Some(TextEdit::new(initial));
+                PaneEvent::Handled
+            }
             KeyCode::Char('r' | 'R')
                 if !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                ctx.runtimes().load();
+                ctx.runtimes().refresh();
                 PaneEvent::Handled
             }
             _ => PaneEvent::Ignored,
@@ -230,6 +269,9 @@ impl SettingsPane for RuntimePane {
     }
 
     fn hints(&self) -> Vec<KeyHint> {
+        if self.edit.is_some() {
+            return pane::edit_hints();
+        }
         if let Some(popup) = &self.picker {
             return popup.keybindings();
         }
@@ -250,17 +292,23 @@ impl SettingsPane for RuntimePane {
             RowHint::Toggle
         };
         let mut hints = pane::row_hints(row);
+        if self.selected.index() == 0 {
+            hints.push(KeyHint::new(KeyChord::char('e'), t!("settings.type_path")));
+        }
         hints.push(KeyHint::new(KeyChord::char('r'), t!("common.refresh")));
         hints
     }
 
     fn is_modal(&self) -> bool {
-        self.runtime_dropdown.is_some() || self.picker.is_some()
+        self.runtime_dropdown.is_some() || self.picker.is_some() || self.edit.is_some()
     }
 
     fn status(&self, ctx: &Services, theme: Theme) -> Option<Line<'static>> {
         if let Some(error) = &self.error {
             return Some(Line::styled(error.clone(), Style::new().fg(theme.danger)));
+        }
+        if self.edit.is_some() {
+            return Some(pane::edit_status(theme));
         }
 
         let snapshot = ctx.runtimes().snapshot();
@@ -282,6 +330,16 @@ impl SettingsPane for RuntimePane {
                     error = format!("{error:#}")
                 ),
                 Style::new().fg(theme.danger),
+            ));
+        }
+        let invalid = ctx.runtimes().invalid_custom_paths();
+        if let Some(missing) = invalid.first() {
+            return Some(Line::styled(
+                t!(
+                    "settings.runtime_pinned_missing",
+                    path = simplified_path(missing).display().to_string()
+                ),
+                Style::new().fg(theme.warning),
             ));
         }
         match view.data {
@@ -321,16 +379,22 @@ impl RuntimePane {
     fn activate(&mut self, ctx: &Services) {
         match self.selected.index() {
             0 => self.open_runtime_dropdown(ctx),
-            1 => {
-                let mut config = ctx.config().snapshot();
-                config.runtime_validation = config.runtime_validation.toggled();
-                self.apply(ctx, config);
-            }
+            1 => self.toggle_validation(ctx),
             _ => {}
         }
     }
 
+    fn toggle_validation(&mut self, ctx: &Services) {
+        let mut config = ctx.config().snapshot();
+        config.runtime_validation = config.runtime_validation.toggled();
+        self.apply(ctx, config);
+    }
+
     fn adjust(&mut self, ctx: &Services, forward: bool) {
+        if self.selected.index() == 1 {
+            self.toggle_validation(ctx);
+            return;
+        }
         if self.selected.index() != 0 {
             return;
         }
@@ -350,6 +414,50 @@ impl RuntimePane {
         self.select_runtime(ctx, choice);
     }
 
+    fn on_edit_input(&mut self, ctx: &Services, input: InputEvent) -> PaneEvent {
+        if let InputEvent::Mouse(mouse) = input {
+            if matches!(mouse.kind, MouseKind::Click | MouseKind::RightClick)
+                && self.selected.row_at(mouse.column, mouse.row) != Some(0)
+            {
+                self.edit = None;
+                self.error = None;
+            }
+            return PaneEvent::Handled;
+        }
+        let event = self
+            .edit
+            .as_mut()
+            .map(|edit| edit.handle_input(&input))
+            .unwrap_or(EditEvent::Unhandled);
+        match event {
+            EditEvent::Submit => {
+                let Some(edit) = self.edit.take() else {
+                    return PaneEvent::Handled;
+                };
+                let value = edit.input().trim();
+                if value.is_empty() {
+                    let mut config = ctx.config().snapshot();
+                    config.java_runtime_path = None;
+                    self.apply(ctx, config);
+                } else if !self.add_runtime(ctx, PathBuf::from(value)) {
+                    self.edit = Some(edit);
+                }
+                PaneEvent::Handled
+            }
+            EditEvent::Cancel => {
+                self.edit = None;
+                self.error = None;
+                PaneEvent::Handled
+            }
+            EditEvent::Changed => {
+                self.error = None;
+                PaneEvent::Handled
+            }
+            EditEvent::Moved => PaneEvent::Handled,
+            EditEvent::Unhandled => PaneEvent::Ignored,
+        }
+    }
+
     fn open_runtime_dropdown(&mut self, ctx: &Services) {
         let snapshot = ctx.runtimes().snapshot();
         let runtimes = snapshot
@@ -367,7 +475,12 @@ impl RuntimePane {
             .unwrap_or(0);
         let options = choices
             .into_iter()
-            .map(|choice| (choice_label(&choice, runtimes), choice))
+            .map(|choice| {
+                (
+                    choice_label(&choice, runtimes, &config.custom_runtime_paths),
+                    choice,
+                )
+            })
             .collect();
 
         self.runtime_dropdown = Some(Dropdown::open(
@@ -508,14 +621,25 @@ fn runtime_cycle_choices(
     choices
 }
 
-fn choice_label(choice: &RuntimeChoice, runtimes: &[Distribution]) -> String {
+fn choice_label(
+    choice: &RuntimeChoice,
+    runtimes: &[Distribution],
+    custom_paths: &[PathBuf],
+) -> String {
     match choice {
         RuntimeChoice::Auto => t!("settings.runtime_auto").into_owned(),
-        RuntimeChoice::Path(path) => runtimes
-            .iter()
-            .find(|runtime| same_path(runtime.path(), path))
-            .map(runtime_label)
-            .unwrap_or_else(|| simplified_path(path).display().to_string()),
+        RuntimeChoice::Path(path) => {
+            let base = runtimes
+                .iter()
+                .find(|runtime| same_path(runtime.path(), path))
+                .map(runtime_label)
+                .unwrap_or_else(|| simplified_path(path).display().to_string());
+            if custom_paths.iter().any(|custom| same_path(custom, path)) {
+                format!("{base} [{}]", t!("common.custom"))
+            } else {
+                base
+            }
+        }
         RuntimeChoice::Add => t!("settings.add_runtime").into_owned(),
     }
 }

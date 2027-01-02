@@ -3,17 +3,21 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Error;
+use anyhow::{Context, Error};
 use elemental::{
-    core::auth::{
-        accounts::AccountId, authorizers::microsoft::MICROSOFT_AUTHORIZER_ID,
-        credential::CredentialKind, texture::TextureType,
+    core::{
+        auth::{
+            accounts::AccountId, authorizers::microsoft::MICROSOFT_AUTHORIZER_ID,
+            credential::CredentialKind, texture::TextureType,
+        },
+        http::SwappableClient,
     },
     launcher::{AccountStore, CapeEntry, CapeId, CapeStore, SelectedCape},
 };
 use ratail::{Redraw, Snapshot, Task, TaskCache};
+use tokio::sync::Mutex as AsyncMutex;
 
-use super::{RetryGate, ensure_cached, fetch_texture};
+use super::{Notifier, RetryGate, ensure_cached, fetch_texture};
 use crate::widgets::{cape::CapePreview, png::PngImage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,21 +65,32 @@ impl CapeState {
 pub struct CapeService {
     store: Arc<CapeStore>,
     accounts: Arc<AccountStore>,
+    /// Read-only list query; write operations run independently and emit errors via `notifier`.
     state: Task<CapeState, Error>,
+    write_lock: Arc<AsyncMutex<()>>,
     previews: TaskCache<String, PngImage, Error>,
     preview_retry: RetryGate<String>,
-    client: reqwest::Client,
+    http_client: SwappableClient,
+    notifier: Notifier,
 }
 
 impl CapeService {
-    pub(super) fn new(store: Arc<CapeStore>, accounts: Arc<AccountStore>, redraw: Redraw) -> Self {
+    pub(super) fn new(
+        store: Arc<CapeStore>,
+        accounts: Arc<AccountStore>,
+        http_client: SwappableClient,
+        redraw: Redraw,
+        notifier: Notifier,
+    ) -> Self {
         Self {
             store,
             accounts,
             state: Task::with_redraw(&redraw),
+            write_lock: Arc::new(AsyncMutex::new(())),
             previews: TaskCache::new(&redraw),
             preview_retry: RetryGate::new(),
-            client: reqwest::Client::new(),
+            http_client,
+            notifier,
         }
     }
 
@@ -83,45 +98,66 @@ impl CapeService {
         self.state.snapshot()
     }
 
-    pub fn load(&self, account_id: AccountId) -> bool {
+    pub fn load(&self, account_id: AccountId) {
         let store = self.store.clone();
         let accounts = self.accounts.clone();
-        self.state
-            .spawn_once(move || async move { load_cape_state(&store, &accounts, account_id).await })
+        self.state.spawn_latest(move || async move {
+            load_cape_state(&store, &accounts, account_id).await
+        });
     }
 
-    pub fn import(&self, account_id: AccountId, name: String, path: PathBuf) -> bool {
+    fn run_write<F, Fut>(&self, account_id: AccountId, op: F)
+    where
+        F: FnOnce(Arc<CapeStore>, Arc<AccountStore>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), Error>> + Send + 'static,
+    {
         let store = self.store.clone();
         let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
+        let state = self.state.clone();
+        let write_lock = self.write_lock.clone();
+        let notifier = self.notifier.clone();
+        tokio::spawn(async move {
+            let _guard = write_lock.lock().await;
+            match op(store.clone(), accounts.clone()).await {
+                Ok(()) => {
+                    state.spawn_latest(move || async move {
+                        load_cape_state(&store, &accounts, account_id).await
+                    });
+                }
+                Err(error) => notifier.error(format!("{error:#}")),
+            }
+        });
+    }
+
+    pub fn import(&self, account_id: AccountId, name: String, path: PathBuf) {
+        self.run_write(account_id, move |store, _| async move {
             let bytes = tokio::fs::read(&path).await?;
+            let bytes_check = bytes.clone();
+            tokio::task::spawn_blocking(move || CapePreview::validate_png(&bytes_check))
+                .await
+                .context("cape validation worker failed")??;
             store.import(name, bytes).await?;
-            load_cape_state(&store, &accounts, account_id).await
-        })
+            Ok(())
+        });
     }
 
-    pub fn rename(&self, account_id: AccountId, cape_id: CapeId, name: String) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
+    pub fn rename(&self, account_id: AccountId, cape_id: CapeId, name: String) {
+        self.run_write(account_id, move |store, _| async move {
             store.rename(cape_id, name).await?;
-            load_cape_state(&store, &accounts, account_id).await
-        })
+            Ok(())
+        });
     }
 
-    pub fn remove(&self, account_id: AccountId, cape_id: CapeId) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
+    pub fn remove(&self, account_id: AccountId, cape_id: CapeId) {
+        self.previews.clear();
+        self.run_write(account_id, move |store, _| async move {
             store.remove(cape_id).await?;
-            load_cape_state(&store, &accounts, account_id).await
-        })
+            Ok(())
+        });
     }
 
-    pub fn choose(&self, account_id: AccountId, cape_id: CapeId) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
+    pub fn choose(&self, account_id: AccountId, cape_id: CapeId) {
+        self.run_write(account_id, move |store, accounts| async move {
             let account = accounts.account(account_id).await?;
             let credential = account.credential();
             match cape_kind(account.authorizer_id(), credential.kind) {
@@ -131,44 +167,43 @@ impl CapeService {
                     upload_online_cape(&store, &accounts, account_id, cape_id).await?;
                 }
             }
-            load_cape_state(&store, &accounts, account_id).await
-        })
+            Ok(())
+        });
     }
 
-    pub fn select_online(&self, account_id: AccountId, cape_id: Option<String>) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
+    pub fn select_online(&self, account_id: AccountId, cape_id: Option<String>) {
+        self.run_write(account_id, move |_, accounts| async move {
             let account = accounts.account(account_id).await?;
             let credential = account.credential();
             if cape_kind(account.authorizer_id(), credential.kind) == CapeAccountKind::Microsoft {
                 accounts.select_cape(account_id, cape_id).await?;
             }
-            load_cape_state(&store, &accounts, account_id).await
-        })
+            Ok(())
+        });
     }
 
-    pub fn backup_online(&self, account_id: AccountId, name: String) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        let client = self.client.clone();
-        self.state.spawn_once(move || async move {
-            backup_online_cape(&store, &accounts, &client, account_id, name).await?;
-            load_cape_state(&store, &accounts, account_id).await
-        })
-    }
-
-    pub fn clear(&self, account_id: AccountId) -> bool {
-        let store = self.store.clone();
-        let accounts = self.accounts.clone();
-        self.state.spawn_once(move || async move {
-            store.clear_selection(account_id).await?;
-            load_cape_state(&store, &accounts, account_id).await
-        })
+    pub fn clear(&self, account_id: AccountId) {
+        self.run_write(account_id, move |store, accounts| async move {
+            let account = accounts.account(account_id).await?;
+            let credential = account.credential();
+            match cape_kind(account.authorizer_id(), credential.kind) {
+                CapeAccountKind::Microsoft => {
+                    accounts.select_cape(account_id, None).await?;
+                }
+                CapeAccountKind::Online => {
+                    accounts.delete_cape(account_id).await?;
+                    store.clear_selection(account_id).await?;
+                }
+                CapeAccountKind::Local => {
+                    store.clear_selection(account_id).await?;
+                }
+            }
+            Ok(())
+        });
     }
 
     pub fn preview_online(&self, url: &str) -> Task<PngImage, Error> {
-        let client = self.client.clone();
+        let http_client = self.http_client.clone();
         let key = url.to_owned();
         let url = key.clone();
         ensure_cached(
@@ -176,8 +211,10 @@ impl CapeService {
             &self.preview_retry,
             key,
             move || async move {
-                let bytes = fetch_texture(&client, &url).await?;
-                CapePreview::from_png(&bytes)
+                let bytes = fetch_texture(&http_client, &url).await?;
+                tokio::task::spawn_blocking(move || CapePreview::from_png(&bytes))
+                    .await
+                    .context("cape decode worker failed")?
             },
         )
     }
@@ -193,7 +230,11 @@ impl CapeService {
             &self.previews,
             &self.preview_retry,
             key,
-            move || async move { CapePreview::from_path(&path) },
+            move || async move {
+                tokio::task::spawn_blocking(move || CapePreview::from_path(&path))
+                    .await
+                    .context("cape preview worker failed")?
+            },
         )
     }
 
@@ -223,37 +264,6 @@ async fn upload_online_cape(
     let bytes = tokio::fs::read(&entry.path).await?;
     accounts.upload_cape(account_id, bytes).await?;
     store.select(account_id, cape_id).await?;
-    Ok(())
-}
-
-async fn backup_online_cape(
-    store: &CapeStore,
-    accounts: &AccountStore,
-    client: &reqwest::Client,
-    account_id: AccountId,
-    name: String,
-) -> Result<(), Error> {
-    let account = accounts.account(account_id).await?;
-    if account.authorizer_id() == MICROSOFT_AUTHORIZER_ID {
-        return Ok(());
-    }
-    let credential = account.credential();
-    if credential.kind == CredentialKind::Legacy {
-        return Ok(());
-    }
-
-    let Some(cape) = accounts.textures(account_id).await?.active_cape().cloned() else {
-        return Ok(());
-    };
-
-    let name = cape
-        .alias
-        .filter(|alias| !alias.trim().is_empty())
-        .map(|alias| format!("{name}-{alias}"))
-        .unwrap_or(name);
-    let bytes = fetch_texture(client, &cape.url).await?;
-    let asset = store.import(name, bytes).await?;
-    store.select(account_id, asset.id).await?;
     Ok(())
 }
 

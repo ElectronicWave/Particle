@@ -1,5 +1,5 @@
 use crate::t;
-use ratail::{InputEvent, KeyChord, KeyHint, NavAction, Page, PageEvent};
+use ratail::{InputEvent, KeyChord, KeyHint, NavAction, Page, PageEvent, SnapshotStatus};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyModifiers},
@@ -10,17 +10,19 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::config::simplified_path;
-use crate::pages::route::ShellRoute;
+use crate::app::config::{LauncherConfig, simplified_path};
+use crate::pages::route::{SettingsTab, ShellRoute};
 use crate::services::Services;
 use crate::theme::Theme;
 use crate::widgets::list::{ClickActivation, ListAction, ListSelection};
 
-const HOME_TARGETS: [ShellRoute; 4] = [
+const HOME_TARGETS: [ShellRoute; 6] = [
     ShellRoute::Accounts,
     ShellRoute::Instances,
-    ShellRoute::Settings,
-    ShellRoute::Settings,
+    ShellRoute::Catalog,
+    ShellRoute::Downloads,
+    ShellRoute::Settings(Some(SettingsTab::General)),
+    ShellRoute::Settings(Some(SettingsTab::Runtime)),
 ];
 
 fn home_hints() -> Vec<KeyHint> {
@@ -39,8 +41,7 @@ pub struct HomeContent {
 
 impl Default for HomeContent {
     fn default() -> Self {
-        let mut list =
-            ListSelection::wrap(0).with_click_activation(ClickActivation::ReselectClick);
+        let mut list = ListSelection::wrap(0).with_click_activation(ClickActivation::Reselect);
         list.set_len(HOME_TARGETS.len());
         Self { list }
     }
@@ -55,8 +56,10 @@ impl Page<Services, ShellRoute> for HomeContent {
     fn render(&mut self, ctx: &Services, _route: &ShellRoute, frame: &mut Frame, area: Rect) {
         let theme = ctx.ui().theme();
         let config = ctx.config().snapshot();
-        let (account, account_ready) = account_status(ctx);
-        let instances = instance_count(ctx);
+        let (account, account_color) = account_status(ctx, theme);
+        let (instances_text, instances_color) = instances_status(ctx, theme);
+        let (downloads_text, downloads_color) = downloads_status(ctx, theme);
+        let catalog_text = catalog_status(ctx, &config);
 
         let [header_area, _top_gap, summary_area] = Layout::vertical([
             Constraint::Length(2),
@@ -80,26 +83,10 @@ impl Page<Services, ShellRoute> for HomeContent {
         );
 
         let rows = vec![
-            summary_row(
-                "home.account",
-                account,
-                if account_ready {
-                    theme.success
-                } else {
-                    theme.warning
-                },
-                theme,
-            ),
-            summary_row(
-                "home.instances",
-                t!("home.installed", count = instances).into_owned(),
-                if instances > 0 {
-                    theme.success
-                } else {
-                    theme.text_dim
-                },
-                theme,
-            ),
+            summary_row("home.account", account, account_color, theme),
+            summary_row("home.instances", instances_text, instances_color, theme),
+            summary_row("nav.catalog", catalog_text, theme.info, theme),
+            summary_row("nav.downloads", downloads_text, downloads_color, theme),
             summary_row(
                 "home.storage_root",
                 simplified_path(&config.storage_root).display().to_string(),
@@ -109,9 +96,11 @@ impl Page<Services, ShellRoute> for HomeContent {
             summary_row("home.java", java_label(&config), theme.info, theme),
         ];
 
-        self.list.set_len(rows.len());
         self.list.set_area(summary_area, rows.len());
-        let items = rows.into_iter().map(ListItem::new).collect::<Vec<ListItem>>();
+        let items = rows
+            .into_iter()
+            .map(ListItem::new)
+            .collect::<Vec<ListItem>>();
         frame.render_stateful_widget(
             List::new(items)
                 .highlight_style(theme.selection_style())
@@ -149,15 +138,7 @@ impl Page<Services, ShellRoute> for HomeContent {
             return PageEvent::Ignored;
         }
         match key.code {
-            KeyCode::Char('j') => {
-                self.list.next();
-                PageEvent::Handled
-            }
-            KeyCode::Char('k') => {
-                self.list.previous();
-                PageEvent::Handled
-            }
-            KeyCode::Char('r') => {
+            KeyCode::Char('r' | 'R') => {
                 ctx.accounts().load();
                 ctx.instances().load();
                 PageEvent::Handled
@@ -185,32 +166,103 @@ fn summary_row(key: &str, value: String, dot_color: Color, theme: Theme) -> Line
     ])
 }
 
-fn account_status(ctx: &Services) -> (String, bool) {
+fn account_status(ctx: &Services, theme: Theme) -> (String, Color) {
     let snapshot = ctx.accounts().state().snapshot();
-    let Some(state) = snapshot.view().data else {
-        return (t!("common.loading").into_owned(), false);
+    let view = snapshot.view();
+    if let Some(error) = view.error
+        && view.data.is_none()
+    {
+        return (
+            t!("common.error", error = format!("{error:#}")).into_owned(),
+            theme.danger,
+        );
+    }
+    let Some(state) = view.data else {
+        return (t!("common.loading").into_owned(), theme.text_dim);
     };
     let Some(selected) = state.selected else {
-        return (t!("home.no_account").into_owned(), false);
+        return (t!("home.no_account").into_owned(), theme.warning);
     };
     state
         .accounts
         .iter()
         .find(|account| account.id == selected)
-        .map(|account| (format!("{} ({})", account.name, account.authorizer_label()), true))
-        .unwrap_or_else(|| (t!("home.no_account").into_owned(), false))
+        .map(|account| {
+            let mut label = format!("{} ({})", account.name, account.authorizer_label());
+            let color = if account.needs_refresh {
+                label.push_str(&format!(" [{}]", t!("accounts.expired")));
+                theme.warning
+            } else {
+                theme.success
+            };
+            (label, color)
+        })
+        .unwrap_or_else(|| (t!("home.no_account").into_owned(), theme.warning))
 }
 
-fn instance_count(ctx: &Services) -> usize {
+fn instances_status(ctx: &Services, theme: Theme) -> (String, Color) {
     let snapshot = ctx.instances().snapshot();
-    snapshot
-        .view()
-        .data
-        .map(|report| report.instances.len())
-        .unwrap_or(0)
+    let view = snapshot.view();
+    if let Some(error) = view.error
+        && view.data.is_none()
+    {
+        return (
+            t!("common.error", error = format!("{error:#}")).into_owned(),
+            theme.danger,
+        );
+    }
+    let Some(report) = view.data else {
+        if view.status == SnapshotStatus::Loading {
+            return (t!("common.loading").into_owned(), theme.text_dim);
+        }
+        return (t!("home.installed", count = 0).into_owned(), theme.text_dim);
+    };
+    let installed = report.instances.len();
+    let running = ctx.launch().running_sessions().len();
+    let mut text = t!("home.installed", count = installed).into_owned();
+    if running > 0 {
+        text.push_str(&format!(" · {}", t!("home.running", count = running)));
+    }
+    let color = if running > 0 {
+        theme.accent
+    } else if installed > 0 {
+        theme.success
+    } else {
+        theme.text_dim
+    };
+    (text, color)
 }
 
-fn java_label(config: &crate::app::config::LauncherConfig) -> String {
+fn downloads_status(ctx: &Services, theme: Theme) -> (String, Color) {
+    let sessions = ctx.install().sessions();
+    let active = sessions.iter().filter(|s| s.phase.is_running()).count();
+    if active > 0 {
+        (
+            t!("home.downloads_active", count = active).into_owned(),
+            theme.accent,
+        )
+    } else {
+        (t!("home.downloads_idle").into_owned(), theme.text_dim)
+    }
+}
+
+fn catalog_status(ctx: &Services, config: &LauncherConfig) -> String {
+    let base = t!("home.browse_catalog").into_owned();
+    if let Some(id) = &config.mirror {
+        let name = ctx
+            .config()
+            .active_mirror()
+            .map(|profile| profile.name)
+            .unwrap_or_else(|| id.clone());
+        return format!("{base} · {name}");
+    }
+    if !config.origin_overrides.is_empty() {
+        return format!("{base} · {}", t!("common.custom"));
+    }
+    base
+}
+
+fn java_label(config: &LauncherConfig) -> String {
     if let Some(path) = &config.java_runtime_path {
         return simplified_path(path).display().to_string();
     }

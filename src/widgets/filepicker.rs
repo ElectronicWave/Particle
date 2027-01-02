@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph},
 };
 
 use crate::services::Services;
@@ -57,6 +57,7 @@ struct Entry {
 enum PickerRegion {
     Popup,
     List,
+    ConfirmDir,
     Breadcrumb(usize),
 }
 
@@ -74,7 +75,6 @@ pub struct FilePicker {
     preferred_extensions: Vec<String>,
     error: Option<String>,
     hits: HitMap<PickerRegion>,
-    offset: usize,
 }
 
 impl FilePicker {
@@ -101,7 +101,6 @@ impl FilePicker {
                 .collect(),
             error: None,
             hits: HitMap::new(),
-            offset: 0,
         };
         picker.load(directory);
         picker
@@ -113,6 +112,7 @@ impl FilePicker {
                 self.ancestors = path_ancestors(&directory);
                 self.directory = directory;
                 self.entries = entries;
+                self.filter = None;
                 self.rebuild_visible();
                 self.error = None;
             }
@@ -200,59 +200,53 @@ impl Modal<Services> for FilePicker {
                     ModalOutcome::Handled
                 }
                 (Some(hit), MouseKind::Click | MouseKind::DoubleClick)
-                    if matches!(hit.id, PickerRegion::Breadcrumb(_)) =>
+                    if hit.id == PickerRegion::ConfirmDir =>
                 {
-                    if let PickerRegion::Breadcrumb(index) = hit.id
-                        && let Some((_, path)) = self.ancestors.get(index)
-                    {
-                        self.load(path.clone());
+                    self.confirm()
+                }
+                (Some(hit), MouseKind::Click | MouseKind::DoubleClick) => {
+                    if let PickerRegion::Breadcrumb(index) = hit.id {
+                        if let Some((_, path)) = self.ancestors.get(index) {
+                            self.load(path.clone());
+                        }
+                        return ModalOutcome::Handled;
+                    }
+                    if hit.id == PickerRegion::List {
+                        let index = self.selected.offset() + hit.row as usize;
+                        if index < self.visible.len() {
+                            let already_selected = self.selected.selected() == Some(index);
+                            self.selected.select(Some(index));
+                            if mouse.kind == MouseKind::DoubleClick || already_selected {
+                                return self.activate();
+                            }
+                        }
                     }
                     ModalOutcome::Handled
                 }
-                (Some(hit), MouseKind::Click) if hit.id == PickerRegion::List => {
-                    let index = self.offset + hit.row as usize;
-                    if index < self.visible.len() {
-                        let already_selected = self.selected.selected() == Some(index);
-                        self.selected.select(Some(index));
-                        if already_selected {
-                            self.activate()
-                        } else {
-                            ModalOutcome::Handled
-                        }
-                    } else {
-                        ModalOutcome::Ignored
-                    }
-                }
-                (Some(hit), MouseKind::DoubleClick) if hit.id == PickerRegion::List => {
-                    let index = self.offset + hit.row as usize;
-                    if index < self.visible.len() {
-                        self.selected.select(Some(index));
-                        self.activate()
-                    } else {
-                        ModalOutcome::Ignored
-                    }
-                }
-                _ => ModalOutcome::Ignored,
+                (Some(_), _) => ModalOutcome::Handled,
+                (None, _) => ModalOutcome::Ignored,
             };
         }
 
         if let Some(filter) = self.filter.as_mut() {
-            if let Some(key) = input.key() {
-                if key
+            if let Some(key) = input.key()
+                && !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                {
-                    return ModalOutcome::Ignored;
-                }
-                if self.selected.handle_key(key.code) {
-                    return ModalOutcome::Handled;
-                }
+                && matches!(
+                    key.code,
+                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                )
+            {
+                self.selected.handle_key(key.code);
+                return ModalOutcome::Handled;
             }
             return match filter.handle_input(&input) {
                 EditEvent::Changed => {
                     self.rebuild_visible();
                     ModalOutcome::Handled
                 }
+                EditEvent::Moved => ModalOutcome::Handled,
                 EditEvent::Submit => self.activate(),
                 EditEvent::Cancel => {
                     self.clear_filter();
@@ -273,11 +267,24 @@ impl Modal<Services> for FilePicker {
         }
 
         match key.code {
-            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End => {
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End => {
                 self.selected.handle_key(key.code);
                 ModalOutcome::Handled
             }
-            KeyCode::Left => {
+            KeyCode::Char('j') => {
+                self.selected.next();
+                ModalOutcome::Handled
+            }
+            KeyCode::Char('k') => {
+                self.selected.previous();
+                ModalOutcome::Handled
+            }
+            KeyCode::Left | KeyCode::Backspace => {
                 self.go_parent();
                 ModalOutcome::Handled
             }
@@ -294,6 +301,9 @@ impl Modal<Services> for FilePicker {
 
     fn render(&mut self, ctx: &Services, frame: &mut Frame, area: Rect) {
         self.hits.clear();
+        if area.is_empty() {
+            return;
+        }
         let theme = ctx.ui().theme();
         let popup = popup_area(area);
         frame.render_widget(Clear, popup);
@@ -302,7 +312,8 @@ impl Modal<Services> for FilePicker {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(theme.border_focused))
-            .title(self.title.clone());
+            .title(format!(" {} ", self.title))
+            .title_style(Style::new().fg(theme.accent).add_modifier(Modifier::BOLD));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
         self.hits.register(popup, PickerRegion::Popup);
@@ -318,6 +329,7 @@ impl Modal<Services> for FilePicker {
         ])
         .areas(inner);
         self.hits.register(content_area, PickerRegion::List);
+        self.selected.set_area(content_area, self.visible.len());
 
         let labels = self
             .ancestors
@@ -329,12 +341,11 @@ impl Modal<Services> for FilePicker {
         frame.render_widget(breadcrumb, path_area);
 
         if let Some(filter) = &self.filter {
+            let prefix = format!("{}: ", t!("common.filter"));
+            let avail = usize::from(filter_area.width).saturating_sub(prefix.len());
             let line = Line::from(vec![
-                Span::styled(
-                    format!("{}: ", t!("common.filter")),
-                    Style::new().fg(theme.accent),
-                ),
-                Span::raw(filter.cursor_display()),
+                Span::styled(prefix, Style::new().fg(theme.accent)),
+                Span::raw(filter.visible_display(avail)),
             ]);
             frame.render_widget(Paragraph::new(line), filter_area);
         }
@@ -349,16 +360,6 @@ impl Modal<Services> for FilePicker {
             .highlight_style(theme.selection_style())
             .highlight_symbol("▸ ");
 
-        let rows = content_area.height as usize;
-        let selected = self
-            .selected
-            .index()
-            .min(self.visible.len().saturating_sub(1));
-        let offset = selected.saturating_add(1).saturating_sub(rows);
-        self.offset = offset;
-        let mut list_state = ListState::default()
-            .with_selected((!self.visible.is_empty()).then_some(selected))
-            .with_offset(offset);
         if self.visible.is_empty() && self.filter.is_some() {
             frame.render_widget(
                 Paragraph::new(t!("common.no_matches"))
@@ -367,28 +368,42 @@ impl Modal<Services> for FilePicker {
                 content_area,
             );
         } else {
-            frame.render_stateful_widget(list, content_area, &mut list_state);
+            frame.render_stateful_widget(list, content_area, self.selected.state_mut());
         }
 
-        let footer = match &self.error {
-            Some(error) => Line::styled(error.clone(), Style::new().fg(theme.danger)),
-            None => Line::raw(""),
-        };
-        frame.render_widget(Paragraph::new(footer), footer_area);
+        if let Some(error) = &self.error {
+            frame.render_widget(
+                Paragraph::new(Line::styled(error.clone(), Style::new().fg(theme.danger))),
+                footer_area,
+            );
+        } else if self.mode == FilePickerMode::Directory {
+            self.hits.register(footer_area, PickerRegion::ConfirmDir);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    format!("[Space] {}", t!("common.select_current_folder")),
+                    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+                )),
+                footer_area,
+            );
+        }
     }
 
     fn keybindings(&self) -> Vec<KeyHint> {
         if self.filter.is_some() {
             vec![
-                KeyHint::label("↑/↓", t!("common.select")),
+                KeyHint::label("↑/↓", t!("common.browse")),
                 KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.open")),
                 KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
             ]
         } else {
+            let select_label = match self.mode {
+                FilePickerMode::Directory => t!("common.select_current_folder"),
+                FilePickerMode::File => t!("common.select"),
+            };
             vec![
-                KeyHint::label("↑/↓", t!("common.select")),
+                KeyHint::label("↑/↓", t!("common.browse")),
                 KeyHint::new(KeyChord::plain(KeyCode::Enter), t!("common.open")),
-                KeyHint::new(KeyChord::char(' '), t!("common.select")),
+                KeyHint::new(KeyChord::char(' '), select_label),
                 KeyHint::new(KeyChord::char('/'), t!("common.filter")),
                 KeyHint::new(KeyChord::plain(KeyCode::Esc), t!("common.cancel")),
             ]
@@ -437,12 +452,14 @@ fn read_entries(directory: &Path, preferred_extensions: &[String]) -> Result<Vec
     let read = fs::read_dir(directory)
         .with_context(|| format!("failed to read directory: {}", directory.display()))?;
     for entry in read {
-        let entry =
-            entry.with_context(|| format!("failed to read entry in {}", directory.display()))?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let path = entry.path();
-        let metadata = entry
-            .metadata()
-            .with_context(|| format!("failed to read metadata: {}", path.display()))?;
+        // Follow symlinks when possible; skip inaccessible or broken entries gracefully.
+        let Ok(metadata) = fs::metadata(&path).or_else(|_| entry.metadata()) else {
+            continue;
+        };
         let kind = if metadata.is_dir() {
             EntryKind::Directory
         } else if metadata.is_file() {

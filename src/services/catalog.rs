@@ -21,7 +21,9 @@ pub struct CatalogService {
 impl CatalogService {
     pub(super) fn new(launcher: LauncherHandle, redraw: &Redraw) -> Self {
         let mut drivers: Vec<DriverDescriptor> = launcher.get().drivers().descriptors().collect();
-        drivers.sort_by_key(|driver| *driver != VANILLA_DRIVER);
+        if let Some(pos) = drivers.iter().position(|driver| *driver == VANILLA_DRIVER) {
+            drivers[..=pos].rotate_right(1);
+        }
         Self {
             launcher,
             drivers,
@@ -34,6 +36,11 @@ impl CatalogService {
         &self.drivers
     }
 
+    pub fn clear(&self) {
+        self.versions.clear();
+        self.loader_versions.clear();
+    }
+
     pub fn versions(&self, driver: DriverDescriptor) -> Task<Vec<GameVersion>, Error> {
         self.versions.get_or_create(&driver.id)
     }
@@ -42,6 +49,12 @@ impl CatalogService {
         let launcher = self.launcher.clone();
         self.versions
             .spawn_once(driver.id, move |_| load_versions(launcher, driver))
+    }
+
+    pub fn refresh_versions(&self, driver: DriverDescriptor) {
+        let launcher = self.launcher.clone();
+        self.versions
+            .spawn_latest(driver.id, move |_| load_versions(launcher, driver));
     }
 
     pub fn loader_versions(
@@ -59,6 +72,13 @@ impl CatalogService {
         self.loader_versions
             .spawn_once(key, move |_| load_loader_versions(launcher, driver, game))
     }
+
+    pub fn refresh_loader_versions(&self, driver: DriverDescriptor, game: MinecraftVersionId) {
+        let key = (driver.id, game.clone());
+        let launcher = self.launcher.clone();
+        self.loader_versions
+            .spawn_latest(key, move |_| load_loader_versions(launcher, driver, game));
+    }
 }
 
 async fn load_versions(
@@ -70,7 +90,7 @@ async fn load_versions(
     let mut versions = catalog.game_versions().await?;
 
     // Newest first; unparseable ids sort last by raw id.
-    versions.sort_by(|left, right| {
+    versions.sort_unstable_by(|left, right| {
         let left_key = MinecraftVersion::parse_id(&left.id)
             .ok()
             .map(|version| version.key());

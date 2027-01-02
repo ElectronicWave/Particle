@@ -8,7 +8,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::services::Services;
+use crate::{services::Services, t};
 
 pub fn render(
     ctx: &Services,
@@ -18,6 +18,22 @@ pub fn render(
     hits: &mut HitMap<KeyChord>,
 ) {
     let theme = ctx.ui().theme();
+    if ctx.ui().is_quit_warning_active() {
+        let warning = if ctx.install().has_running() && ctx.launch().has_offline_server_running() {
+            t!("common.quit_warn_both")
+        } else if ctx.install().has_running() {
+            t!("common.quit_warn_downloads")
+        } else {
+            t!("common.quit_warn_offline_auth")
+        };
+        hits.register(area, KeyChord::ctrl('q'));
+        Paragraph::new(Line::styled(
+            warning,
+            Style::new().fg(theme.warning).add_modifier(Modifier::BOLD),
+        ))
+        .render(area, buf);
+        return;
+    }
     let mut spans = Vec::new();
     let mut x = area.x;
     let right = area.right();

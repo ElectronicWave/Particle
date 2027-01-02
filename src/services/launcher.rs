@@ -2,6 +2,8 @@ use std::sync::{Arc, RwLock};
 
 use elemental::launcher::Launcher;
 
+use crate::app::{read_lock, write_lock};
+
 #[derive(Clone)]
 pub(super) struct LauncherHandle {
     inner: Arc<RwLock<Launcher>>,
@@ -15,10 +17,10 @@ impl LauncherHandle {
     }
 
     pub(super) fn get(&self) -> Launcher {
-        self.inner.read().expect("launcher lock poisoned").clone()
+        read_lock(&self.inner).clone()
     }
 
     pub(super) fn replace(&self, launcher: Launcher) {
-        *self.inner.write().expect("launcher lock poisoned") = launcher;
+        *write_lock(&self.inner) = launcher;
     }
 }

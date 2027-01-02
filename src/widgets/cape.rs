@@ -22,6 +22,16 @@ const CAPE_HEIGHT: u16 = 16;
 pub struct CapePreview;
 
 impl CapePreview {
+    pub fn validate_png(bytes: &[u8]) -> Result<()> {
+        let (width, height) = PngImage::dimensions(bytes).context("read cape PNG header")?;
+        if width != u32::from(TEXTURE_WIDTH) || height != u32::from(TEXTURE_HEIGHT) {
+            bail!(
+                "unsupported cape size {width}x{height}, expected {TEXTURE_WIDTH}x{TEXTURE_HEIGHT}"
+            );
+        }
+        Ok(())
+    }
+
     pub fn from_path(path: &Path) -> Result<PngImage> {
         let bytes = std::fs::read(path)
             .with_context(|| format!("read cape PNG from {}", path.display()))?;
@@ -29,14 +39,8 @@ impl CapePreview {
     }
 
     pub fn from_png(bytes: &[u8]) -> Result<PngImage> {
+        Self::validate_png(bytes)?;
         let texture = PngImage::from_png(bytes).context("decode cape PNG")?;
-        if (texture.width(), texture.height()) != (TEXTURE_WIDTH, TEXTURE_HEIGHT) {
-            bail!(
-                "unsupported cape size {}x{}, expected {TEXTURE_WIDTH}x{TEXTURE_HEIGHT}",
-                texture.width(),
-                texture.height()
-            );
-        }
         texture.crop(CAPE_X, CAPE_Y, CAPE_WIDTH, CAPE_HEIGHT)
     }
 }

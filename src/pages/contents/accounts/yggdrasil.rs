@@ -3,11 +3,11 @@ use percent_encoding::percent_decode_str;
 use ratail::{HitMap, InputEvent, KeyChord, KeyHint, MouseKind, NavAction, Page, PageEvent};
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyModifiers},
+    crossterm::event::KeyCode,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -16,7 +16,7 @@ use crate::theme::Theme;
 use crate::widgets::text_edit::{EditEvent, TextEdit};
 
 use super::AccountRoute;
-use crate::pages::content::render_message;
+use crate::pages::content::render_loading;
 use crate::services::Services;
 
 const DND_PREFIX: &str = "authlib-injector:yggdrasil-server:";
@@ -68,28 +68,36 @@ pub(super) struct YggdrasilPage {
 
 impl YggdrasilPage {
     pub(super) fn add() -> Self {
-        Self::new(None, String::new(), None)
+        Self::new(None, String::new(), String::new(), None)
     }
 
     pub(super) fn edit(
         account_id: AccountId,
         base_url: String,
+        username: String,
         server_name: Option<String>,
     ) -> Self {
-        Self::new(Some(account_id), base_url, server_name)
+        Self::new(Some(account_id), base_url, username, server_name)
     }
 
-    fn new(account_id: Option<AccountId>, base_url: String, server_name: Option<String>) -> Self {
+    fn new(
+        account_id: Option<AccountId>,
+        base_url: String,
+        username: String,
+        server_name: Option<String>,
+    ) -> Self {
         let focused = if base_url.is_empty() {
             YggdrasilField::BaseUrl
-        } else {
+        } else if username.is_empty() {
             YggdrasilField::Username
+        } else {
+            YggdrasilField::Password
         };
         Self {
             account_id,
             server_name,
             base_url: TextEdit::new(base_url),
-            username: TextEdit::new(String::new()),
+            username: TextEdit::new(username),
             password: TextEdit::new(String::new()),
             focused,
             error: None,
@@ -143,7 +151,7 @@ impl YggdrasilPage {
         }
         lines.push(Line::styled(t!("accounts.yggdrasil_help"), dim));
 
-        frame.render_widget(Paragraph::new(lines), area);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
 
     fn active_input_mut(&mut self) -> &mut TextEdit {
@@ -216,6 +224,7 @@ impl YggdrasilPage {
                 self.error = None;
                 PageEvent::Handled
             }
+            EditEvent::Moved => PageEvent::Handled,
             EditEvent::Unhandled => PageEvent::Ignored,
             EditEvent::Submit => self.submit(ctx),
             EditEvent::Cancel => PageEvent::Navigate(NavAction::Pop),
@@ -235,14 +244,8 @@ impl YggdrasilPage {
             YggdrasilField::BaseUrl => self.base_url.input().to_owned(),
             YggdrasilField::Username if focused => self.username.cursor_display(),
             YggdrasilField::Username => self.username.input().to_owned(),
-            YggdrasilField::Password => {
-                let masked = "•".repeat(self.password.input().chars().count());
-                if focused {
-                    format!("{masked}█")
-                } else {
-                    masked
-                }
-            }
+            YggdrasilField::Password if focused => self.password.masked_cursor_display(),
+            YggdrasilField::Password => "•".repeat(self.password.input().chars().count()),
         };
 
         let label = field.label();
@@ -271,13 +274,6 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
             }
             return PageEvent::Ignored;
         }
-        if let Some(key) = input.key()
-            && key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
-            return PageEvent::Ignored;
-        }
         self.handle_form_input(ctx, input)
     }
 
@@ -301,9 +297,9 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
             return PageEvent::Ignored;
         }
         self.waiting = false;
-        match ctx.accounts().state().snapshot().view().error {
+        match ctx.accounts().auth_error() {
             Some(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(error);
                 PageEvent::Ignored
             }
             None => PageEvent::Navigate(NavAction::Pop),
@@ -312,7 +308,7 @@ impl Page<Services, AccountRoute> for YggdrasilPage {
 
     fn render(&mut self, ctx: &Services, _route: &AccountRoute, frame: &mut Frame, area: Rect) {
         if self.waiting {
-            render_message(frame, area, t!("accounts.yggdrasil_waiting").as_ref());
+            render_loading(ctx, frame, area, t!("accounts.yggdrasil_waiting").as_ref());
         } else {
             self.render_form(frame, area, ctx.ui().theme());
         }

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use ratail::{InputEvent, KeyHint};
+use ratail::{InputEvent, KeyHint, MouseKind};
 use ratatui::crossterm::event::KeyCode;
 use ratatui::{Frame, text::Line};
 
@@ -55,7 +55,7 @@ pub(super) struct LaunchPane {
 impl Default for LaunchPane {
     fn default() -> Self {
         Self {
-            selected: ListSelection::clamp().with_click_activation(ClickActivation::SingleClick),
+            selected: ListSelection::clamp().with_click_activation(ClickActivation::Single),
             edit: None,
             error: None,
         }
@@ -161,11 +161,13 @@ impl SettingsPane for LaunchPane {
     }
 
     fn status(&self, _ctx: &Services, theme: Theme) -> Option<Line<'static>> {
-        if self.edit.is_some() {
-            Some(pane::edit_status(theme))
-        } else {
-            pane::error_status(self.error.as_ref(), theme)
+        if let Some(error) = pane::error_status(self.error.as_ref(), theme) {
+            return Some(error);
         }
+        if self.edit.is_some() {
+            return Some(pane::edit_status(theme));
+        }
+        None
     }
 }
 
@@ -199,6 +201,16 @@ impl LaunchPane {
     }
 
     fn on_edit_input(&mut self, ctx: &Services, input: InputEvent) -> PaneEvent {
+        if let InputEvent::Mouse(mouse) = input {
+            if matches!(mouse.kind, MouseKind::Click | MouseKind::RightClick)
+                && let Some((field, _)) = &self.edit
+                && self.selected.row_at(mouse.column, mouse.row) != Some(field.index())
+            {
+                self.edit = None;
+                self.error = None;
+            }
+            return PaneEvent::Handled;
+        }
         let event = match self.edit.as_mut() {
             Some((_, edit)) => edit.handle_input(&input),
             None => return PaneEvent::Ignored,
@@ -222,7 +234,11 @@ impl LaunchPane {
                 self.error = None;
                 PaneEvent::Handled
             }
-            EditEvent::Changed => PaneEvent::Handled,
+            EditEvent::Changed => {
+                self.error = None;
+                PaneEvent::Handled
+            }
+            EditEvent::Moved => PaneEvent::Handled,
             EditEvent::Unhandled => PaneEvent::Ignored,
         }
     }
@@ -246,7 +262,7 @@ impl LaunchPane {
     }
 }
 
-fn display_arguments(arguments: &[String]) -> String {
+pub(crate) fn display_arguments(arguments: &[String]) -> String {
     arguments
         .iter()
         .map(|argument| {
@@ -266,7 +282,7 @@ fn display_arguments(arguments: &[String]) -> String {
         .join(" ")
 }
 
-fn split_arguments(value: &str) -> Vec<String> {
+pub(crate) fn split_arguments(value: &str) -> Vec<String> {
     #[derive(Clone, Copy)]
     enum Quote {
         None,
@@ -311,12 +327,12 @@ fn split_arguments(value: &str) -> Vec<String> {
     arguments
 }
 
-fn optional_text(value: &str) -> Option<String> {
+pub(crate) fn optional_text(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn parse_positive_optional<T>(value: &str) -> Result<Option<T>, String>
+pub(crate) fn parse_positive_optional<T>(value: &str) -> Result<Option<T>, String>
 where
     T: std::str::FromStr + Default + PartialEq,
 {
@@ -333,7 +349,7 @@ where
     Ok(Some(parsed))
 }
 
-fn parse_window_size(value: &str) -> Result<(Option<u32>, Option<u32>), String> {
+pub(crate) fn parse_window_size(value: &str) -> Result<(Option<u32>, Option<u32>), String> {
     let value = value.trim();
     if value.is_empty() {
         return Ok((None, None));

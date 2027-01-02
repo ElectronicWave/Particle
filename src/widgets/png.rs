@@ -65,6 +65,13 @@ pub struct PngImage {
 }
 
 impl PngImage {
+    pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+        let decoder = Decoder::new(std::io::Cursor::new(bytes));
+        let reader = decoder.read_info().context("read PNG header")?;
+        let info = reader.info();
+        Ok((info.width, info.height))
+    }
+
     pub fn from_path(path: &Path) -> Result<Self> {
         let bytes =
             std::fs::read(path).with_context(|| format!("read PNG from {}", path.display()))?;
@@ -101,20 +108,24 @@ impl PngImage {
         }
         let pixels = match info.color_type {
             ColorType::Rgba => data
-                .chunks_exact(4)
-                .map(|pixel| Rgba {
-                    red: pixel[0],
-                    green: pixel[1],
-                    blue: pixel[2],
-                    alpha: pixel[3],
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[red, green, blue, alpha]| Rgba {
+                    red,
+                    green,
+                    blue,
+                    alpha,
                 })
                 .collect(),
             ColorType::Rgb => data
-                .chunks_exact(3)
-                .map(|pixel| Rgba {
-                    red: pixel[0],
-                    green: pixel[1],
-                    blue: pixel[2],
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[red, green, blue]| Rgba {
+                    red,
+                    green,
+                    blue,
                     alpha: 255,
                 })
                 .collect(),
@@ -128,12 +139,14 @@ impl PngImage {
                 })
                 .collect(),
             ColorType::GrayscaleAlpha => data
-                .chunks_exact(2)
-                .map(|pixel| Rgba {
-                    red: pixel[0],
-                    green: pixel[0],
-                    blue: pixel[0],
-                    alpha: pixel[1],
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[gray, alpha]| Rgba {
+                    red: gray,
+                    green: gray,
+                    blue: gray,
+                    alpha,
                 })
                 .collect(),
             ColorType::Indexed => unreachable!("indexed PNG was rejected above"),
@@ -171,6 +184,14 @@ impl PngImage {
 
     pub fn height(&self) -> u16 {
         self.height
+    }
+
+    pub fn to_rgba_bytes(&self) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity(self.pixels.len() * 4);
+        for pixel in &self.pixels {
+            rgba.extend_from_slice(&[pixel.red, pixel.green, pixel.blue, pixel.alpha]);
+        }
+        rgba
     }
 
     pub fn pixel(&self, x: u16, y: u16) -> Rgba {
@@ -220,31 +241,64 @@ impl PngImage {
 
 impl Widget for &PngImage {
     fn render(self, area: Rect, buffer: &mut Buffer) {
-        if area.width == 0 || area.height == 0 {
+        if area.width == 0 || area.height == 0 || self.width == 0 || self.height == 0 {
             return;
         }
 
-        let scale = (area.width / self.width.max(1))
-            .min(area.height.saturating_mul(2) / self.height.max(1))
-            .max(1);
-        let cells_width = self.width.saturating_mul(scale);
-        let cells_height = self.height.saturating_mul(scale).div_ceil(2);
-        let origin_x = area.x + area.width.saturating_sub(cells_width) / 2;
-        let origin_y = area.y + area.height.saturating_sub(cells_height) / 2;
+        let max_pixel_height = u32::from(area.height).saturating_mul(2);
+        let fits_at_native = u32::from(self.width) <= u32::from(area.width)
+            && u32::from(self.height) <= max_pixel_height;
+
+        let (cells_width, cells_height) = if fits_at_native {
+            let scale = (u32::from(area.width) / u32::from(self.width))
+                .min(max_pixel_height / u32::from(self.height))
+                .max(1);
+            let w = u16::try_from(u32::from(self.width).saturating_mul(scale))
+                .unwrap_or(area.width)
+                .min(area.width);
+            let h = u16::try_from(u32::from(self.height).saturating_mul(scale).div_ceil(2))
+                .unwrap_or(area.height)
+                .min(area.height);
+            (w, h)
+        } else {
+            let width_limited_h = (u32::from(area.width) * u32::from(self.height))
+                .div_ceil(u32::from(self.width))
+                .div_ceil(2);
+            if width_limited_h <= u32::from(area.height) {
+                (area.width, (width_limited_h as u16).max(1))
+            } else {
+                let height_limited_w =
+                    (max_pixel_height * u32::from(self.width)) / u32::from(self.height).max(1);
+                ((height_limited_w as u16).clamp(1, area.width), area.height)
+            }
+        };
+
+        let origin_x = area
+            .x
+            .saturating_add(area.width.saturating_sub(cells_width) / 2);
+        let origin_y = area
+            .y
+            .saturating_add(area.height.saturating_sub(cells_height) / 2);
+        let target_px_w = u32::from(cells_width).max(1);
+        let target_px_h = u32::from(cells_height).saturating_mul(2).max(1);
 
         for cell_y in 0..cells_height {
-            let y = origin_y + cell_y;
+            let Some(y) = origin_y.checked_add(cell_y) else {
+                break;
+            };
             if y >= area.bottom() {
                 break;
             }
-            let top_row = (u32::from(cell_y) * 2) / u32::from(scale);
-            let bottom_row = (u32::from(cell_y) * 2 + 1) / u32::from(scale);
+            let top_row = ((u32::from(cell_y) * 2) * u32::from(self.height)) / target_px_h;
+            let bottom_row = ((u32::from(cell_y) * 2 + 1) * u32::from(self.height)) / target_px_h;
             for cell_x in 0..cells_width {
-                let x = origin_x + cell_x;
+                let Some(x) = origin_x.checked_add(cell_x) else {
+                    break;
+                };
                 if x >= area.right() {
                     break;
                 }
-                let column = (u32::from(cell_x)) / u32::from(scale);
+                let column = (u32::from(cell_x) * u32::from(self.width)) / target_px_w;
                 let top = self.pixel(column as u16, top_row as u16);
                 let bottom = self.pixel(column as u16, bottom_row as u16);
                 let Some(cell) = buffer.cell_mut(Position::new(x, y)) else {
@@ -253,10 +307,14 @@ impl Widget for &PngImage {
                 match (top.is_visible(), bottom.is_visible()) {
                     (false, false) => {}
                     (true, false) => {
-                        cell.set_symbol("▀").set_fg(top.color());
+                        cell.set_symbol("▀")
+                            .set_fg(top.color())
+                            .set_bg(Color::Reset);
                     }
                     (false, true) => {
-                        cell.set_symbol("▄").set_fg(bottom.color());
+                        cell.set_symbol("▄")
+                            .set_fg(bottom.color())
+                            .set_bg(Color::Reset);
                     }
                     (true, true) => {
                         cell.set_symbol("▀")

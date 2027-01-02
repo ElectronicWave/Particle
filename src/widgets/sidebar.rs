@@ -26,6 +26,14 @@ impl Sidebar {
             theme,
         }
     }
+
+    pub fn scroll_offset(selected: usize, visible_rows: u16) -> usize {
+        let rows = usize::from(visible_rows);
+        if rows == 0 {
+            return 0;
+        }
+        selected.saturating_add(1).saturating_sub(rows)
+    }
 }
 
 impl Widget for Sidebar {
@@ -48,22 +56,26 @@ impl Widget for Sidebar {
             Style::new().fg(self.theme.accent)
         };
 
+        let block = Block::default()
+            .title(format!(" {} ", t!("app.name")))
+            .title_style(title_style)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(border_style)
+            .padding(Padding::horizontal(1));
+        let inner = block.inner(area);
+        let offset = Self::scroll_offset(self.selected, inner.height);
+
         let list = List::new(self.items)
-            .block(
-                Block::default()
-                    .title(format!(" {} ", t!("app.name")))
-                    .title_style(title_style)
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(border_style)
-                    .padding(Padding::horizontal(1)),
-            )
+            .block(block)
             .style(Style::new().fg(self.theme.text_muted))
             .highlight_style(highlight_style)
             .highlight_symbol("▌ ")
             .highlight_spacing(HighlightSpacing::Always);
 
-        let mut state = ListState::default().with_selected(Some(self.selected));
+        let mut state = ListState::default()
+            .with_selected(Some(self.selected))
+            .with_offset(offset);
         StatefulWidget::render(list, area, buf, &mut state);
     }
 }

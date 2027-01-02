@@ -4,9 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use elemental::core::auth::{
-    accounts::AccountId, authorizers::offline::OFFLINE_AUTHORIZER_ID, texture::SkinModel,
-};
+use elemental::core::auth::{accounts::AccountId, texture::SkinModel};
 use ratail::{
     HitMap, InputEvent, KeyChord, KeyHint, KeyMap, Modal, ModalHost, ModalOutcome, ModalPage,
     MouseKind, Navigator, Page, PageEvent, PageOutcome, Router, Snapshot, SnapshotView,
@@ -17,8 +15,9 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Clear, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::pages::content::render_message;
 use crate::pages::route::ShellRoute;
@@ -58,6 +57,7 @@ enum AccountRoute {
     EditYggdrasil {
         account_id: AccountId,
         base_url: String,
+        username: String,
         server_name: Option<String>,
     },
     MicrosoftAuth,
@@ -83,13 +83,15 @@ impl Router<Services, AccountRoute> for AccountRouter {
             AccountRoute::EditYggdrasil {
                 account_id,
                 base_url,
+                username,
                 server_name,
             } => Box::new(YggdrasilPage::edit(
                 *account_id,
                 base_url.clone(),
+                username.clone(),
                 server_name.clone(),
             )),
-            AccountRoute::MicrosoftAuth => Box::new(MicrosoftAuthPage),
+            AccountRoute::MicrosoftAuth => Box::new(MicrosoftAuthPage::default()),
         }
     }
 }
@@ -201,6 +203,7 @@ impl Modal<Services> for NamePrompt {
                 self.error = None;
                 ModalOutcome::Handled
             }
+            EditEvent::Moved => ModalOutcome::Handled,
             EditEvent::Cancel => ModalOutcome::Cancelled,
             EditEvent::Unhandled => ModalOutcome::Ignored,
         }
@@ -210,8 +213,13 @@ impl Modal<Services> for NamePrompt {
         self.hits.clear();
         let theme = ctx.ui().theme();
         let [_, footer] =
-            Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(area);
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(area);
+        frame.render_widget(Clear, footer);
         self.hits.register(footer, ());
+        let label = self.label.trim_end_matches([':', '：', ' ']);
+        let prefix = format!("{label}: ");
+        let budget =
+            usize::from(footer.width).saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
         let help_style = match &self.error {
             Some(_) => Style::new().fg(theme.danger),
             None => Style::new().fg(theme.text_dim),
@@ -219,14 +227,15 @@ impl Modal<Services> for NamePrompt {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(vec![
-                    Span::styled(format!("{}: ", self.label), Style::new().fg(theme.accent)),
-                    Span::raw(self.edit.cursor_display()),
+                    Span::styled(prefix, Style::new().fg(theme.accent)),
+                    Span::raw(self.edit.visible_display(budget)),
                 ]),
                 Line::styled(
                     self.error.clone().unwrap_or_else(|| self.help.to_string()),
                     help_style,
                 ),
-            ]),
+            ])
+            .wrap(Wrap { trim: true }),
             footer,
         );
     }
@@ -317,17 +326,6 @@ fn default_texture_name(path: &Path) -> String {
     } else {
         stem.into_owned()
     }
-}
-
-fn account_uses_local_textures(ctx: &Services, account_id: AccountId) -> bool {
-    let snapshot = ctx.accounts().state().snapshot();
-    snapshot.view().data.is_some_and(|state| {
-        state
-            .accounts
-            .iter()
-            .find(|account| account.id == account_id)
-            .is_some_and(|account| account.authorizer == OFFLINE_AUTHORIZER_ID || account.local)
-    })
 }
 
 fn texture_body_layout(area: Rect, empty: bool) -> (Rect, Rect) {
