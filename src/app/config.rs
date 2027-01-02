@@ -26,6 +26,8 @@ pub const DEFAULT_STORAGE_ROOT: &str = ".minecraft";
 const CONFIG_ID: &str = "particle";
 const CONFIG_DIR: &str = ".elemental";
 const CONFIG_EXTENSION: &str = "toml";
+const CACHE_DIR: &str = "cache";
+const CACHE_OBJECTS_DIR: &str = "objects";
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -68,6 +70,36 @@ impl RuntimeValidation {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadCacheMode {
+    #[default]
+    Hardlink,
+    Disabled,
+}
+
+impl DownloadCacheMode {
+    pub fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Hardlink => t!("settings.cache_hardlink"),
+            Self::Disabled => t!("settings.cache_disabled"),
+        }
+    }
+
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Hardlink => Self::Disabled,
+            Self::Disabled => Self::Hardlink,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DownloadCacheStats {
+    pub files: usize,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
@@ -78,6 +110,8 @@ pub struct LauncherConfig {
     pub mirror: Option<String>,
     /// Optional direct upstream-to-mirror origin overrides applied on top of any mirror profile.
     pub origin_overrides: BTreeMap<String, String>,
+    pub download_cache: DownloadCacheMode,
+    pub download_cache_dir: Option<PathBuf>,
     pub download_parallelism: usize,
     pub download_connect_timeout_secs: u64,
     pub download_read_timeout_secs: u64,
@@ -109,6 +143,8 @@ impl Default for LauncherConfig {
             runtime_validation: RuntimeValidation::Strict,
             mirror: None,
             origin_overrides: BTreeMap::new(),
+            download_cache: DownloadCacheMode::Hardlink,
+            download_cache_dir: None,
             download_parallelism: 16,
             download_connect_timeout_secs: 10,
             download_read_timeout_secs: 30,
@@ -287,19 +323,188 @@ pub fn validate_download_config(config: &LauncherConfig) -> Result<()> {
         mirrors::validate_origin_overrides(&config.origin_overrides)
             .with_context(|| t!("settings.invalid_mirror").into_owned())?;
     }
+    if let Some(cache_dir) = &config.download_cache_dir {
+        validate_cache_dir(cache_dir)?;
+    }
     Ok(())
 }
 
 pub fn validate_storage_root(path: &Path) -> Result<()> {
+    validate_directory_path(path, "settings.invalid_storage_root")
+}
+
+pub fn validate_cache_dir(path: &Path) -> Result<()> {
+    validate_directory_path(path, "settings.invalid_cache_dir")?;
+    if path.is_absolute() && path.parent().is_none() {
+        bail!("{}", t!("settings.invalid_cache_dir"));
+    }
+    Ok(())
+}
+
+fn validate_directory_path(path: &Path, error_key: &str) -> Result<()> {
     if path.as_os_str().is_empty() {
-        bail!("{}", t!("settings.invalid_storage_root"));
+        bail!("{}", t!(error_key));
     }
     if let Ok(metadata) = fs::metadata(path)
         && !metadata.is_dir()
     {
-        bail!("{}", t!("settings.invalid_storage_root"));
+        bail!("{}", t!(error_key));
     }
     Ok(())
+}
+
+pub fn default_download_cache_dir(storage_root: &Path) -> PathBuf {
+    storage_root
+        .join(CONFIG_DIR)
+        .join(CACHE_DIR)
+        .join(CACHE_OBJECTS_DIR)
+}
+
+pub fn effective_download_cache_dir(config: &LauncherConfig) -> PathBuf {
+    config
+        .download_cache_dir
+        .clone()
+        .unwrap_or_else(|| default_download_cache_dir(&config.storage_root))
+}
+
+/// Inspects SHA-1 object shards managed by `HardlinkCacheMaterializer` under `cache_dir`.
+pub fn inspect_download_cache(cache_dir: &Path) -> Result<DownloadCacheStats> {
+    let entries = match fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DownloadCacheStats::default());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("failed to read download cache: {}", cache_dir.display())
+            });
+        }
+    };
+
+    let mut stats = DownloadCacheStats::default();
+    for entry in entries {
+        let entry = entry
+            .with_context(|| format!("failed to read cache entry in {}", cache_dir.display()))?;
+        let Some(shard_name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if !is_hex_shard(&shard_name) {
+            continue;
+        }
+        let shard_path = entry.path();
+        let Ok(shard_meta) = fs::symlink_metadata(&shard_path) else {
+            continue;
+        };
+        if !shard_meta.is_dir() {
+            continue;
+        }
+        let Ok(objects) = fs::read_dir(&shard_path) else {
+            continue;
+        };
+        for object in objects.flatten() {
+            let Some(file_name) = object.file_name().into_string().ok() else {
+                continue;
+            };
+            if !is_cache_object_filename(&file_name) {
+                continue;
+            }
+            if let Ok(meta) = fs::symlink_metadata(object.path())
+                && meta.is_file()
+            {
+                stats.files = stats.files.saturating_add(1);
+                stats.bytes = stats.bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    Ok(stats)
+}
+
+/// Removes only `HardlinkCacheMaterializer` SHA-1 object shards and staging files under `cache_dir`.
+pub fn clear_download_cache(cache_dir: &Path) -> Result<DownloadCacheStats> {
+    let entries = match fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DownloadCacheStats::default());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("failed to read download cache: {}", cache_dir.display())
+            });
+        }
+    };
+
+    let mut removed = DownloadCacheStats::default();
+    for entry in entries {
+        let entry = entry
+            .with_context(|| format!("failed to read cache entry in {}", cache_dir.display()))?;
+        let Some(shard_name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if !is_hex_shard(&shard_name) {
+            continue;
+        }
+        let shard_path = entry.path();
+        let Ok(shard_meta) = fs::symlink_metadata(&shard_path) else {
+            continue;
+        };
+        if !shard_meta.is_dir() {
+            continue;
+        }
+        for object in fs::read_dir(&shard_path)
+            .with_context(|| format!("failed to read cache shard: {}", shard_path.display()))?
+        {
+            let object = object.with_context(|| {
+                format!("failed to read cache object in {}", shard_path.display())
+            })?;
+            let Some(file_name) = object.file_name().into_string().ok() else {
+                continue;
+            };
+            if !is_cache_object_filename(&file_name) {
+                continue;
+            }
+            let object_path = object.path();
+            let Ok(meta) = fs::symlink_metadata(&object_path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            match fs::remove_file(&object_path) {
+                Ok(()) => {
+                    removed.files = removed.files.saturating_add(1);
+                    removed.bytes = removed.bytes.saturating_add(len);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to remove cached object: {}", object_path.display())
+                    });
+                }
+            }
+        }
+        let _ = fs::remove_dir(&shard_path);
+    }
+    Ok(removed)
+}
+
+fn is_hex_shard(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 2 && bytes.iter().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_cache_object_filename(name: &str) -> bool {
+    if name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix('.')
+        && let Some((hash, _)) = rest.split_once(".part.")
+        && hash.len() == 40
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    false
 }
 
 pub fn config_path(storage_root: &Path) -> PathBuf {
@@ -371,9 +576,16 @@ pub fn build_launcher(config: &LauncherConfig, http_client: SwappableClient) -> 
         read_timeout: Duration::from_secs(config.download_read_timeout_secs),
         ..ElementalDownloaderConfig::default()
     };
-    let downloader = ElementalDownloader::builder()
+    let mut downloader_builder = ElementalDownloader::builder()
         .config(downloader_config)
-        .http_client(http_client.clone())
+        .http_client(http_client.clone());
+    downloader_builder = match config.download_cache {
+        DownloadCacheMode::Hardlink => {
+            downloader_builder.with_hardlink_cache(effective_download_cache_dir(config))
+        }
+        DownloadCacheMode::Disabled => downloader_builder.without_cache(),
+    };
+    let downloader = downloader_builder
         .build()
         .context("failed to build downloader")?;
 
@@ -434,6 +646,10 @@ pub fn simplify_config_paths(config: &mut LauncherConfig) {
     config.storage_root = simplified_path(&config.storage_root).to_path_buf();
     config.java_runtime_path = config
         .java_runtime_path
+        .as_deref()
+        .map(|path| simplified_path(path).to_path_buf());
+    config.download_cache_dir = config
+        .download_cache_dir
         .as_deref()
         .map(|path| simplified_path(path).to_path_buf());
     config.custom_runtime_paths = config
@@ -600,6 +816,54 @@ mod tests {
         };
         assert!(validate_download_config(&config).is_ok());
         let client = SwappableClient::new(build_http_client_config(&config).unwrap()).unwrap();
-        assert!(build_launcher(&config, client).is_ok());
+        assert!(build_launcher(&config, client.clone()).is_ok());
+
+        let disabled = LauncherConfig {
+            download_cache: DownloadCacheMode::Disabled,
+            ..config
+        };
+        assert!(build_launcher(&disabled, client).is_ok());
+    }
+
+    #[test]
+    fn download_cache_inspect_and_clear_only_touches_hardlink_shards() {
+        let root = std::env::temp_dir().join(format!(
+            "particle-cache-test-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let shard = root.join("ab");
+        let other_dir = root.join("other");
+        fs::create_dir_all(&shard).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+
+        let hash = "ab0123456789abcdef0123456789abcdef012345";
+        let cached_obj = shard.join(hash);
+        let staged_part = shard.join(format!(".{hash}.part.123.0"));
+        let keep_root = root.join("keep.txt");
+        let keep_shard = shard.join("notes.txt");
+        let keep_other = other_dir.join("note.txt");
+        fs::write(&cached_obj, b"hello world").unwrap();
+        fs::write(&staged_part, b"part").unwrap();
+        fs::write(&keep_root, b"keep").unwrap();
+        fs::write(&keep_shard, b"keep").unwrap();
+        fs::write(&keep_other, b"keep").unwrap();
+
+        let before = inspect_download_cache(&root).unwrap();
+        assert_eq!(before.files, 2);
+        assert_eq!(before.bytes, 15);
+
+        let cleared = clear_download_cache(&root).unwrap();
+        assert_eq!(cleared, before);
+        assert!(!cached_obj.exists());
+        assert!(!staged_part.exists());
+        assert!(keep_root.exists());
+        assert!(keep_shard.exists());
+        assert!(keep_other.exists());
+
+        let after = inspect_download_cache(&root).unwrap();
+        assert_eq!(after, DownloadCacheStats::default());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

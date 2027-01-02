@@ -265,6 +265,13 @@ impl Services {
         Ok(())
     }
 
+    pub fn clear_download_cache(&self) -> Result<(), String> {
+        if self.install.has_running() {
+            return Err(t!("settings.cache_busy").into_owned());
+        }
+        self.config.clear_download_cache()
+    }
+
     pub fn update_config(&self, next: LauncherConfig) -> Result<(), String> {
         let storage_changed = next.storage_root != self.config.snapshot().storage_root;
         if storage_changed && (self.launch.has_running() || self.install.has_running()) {
@@ -281,6 +288,9 @@ impl Services {
         }
         if change.network_or_mirrors || change.storage_root {
             self.catalog.clear();
+        }
+        if change.storage_root || change.cache {
+            self.config.refresh_cache_stats();
         }
         if change.storage_root
             && let Some(last_launches) = next_last_launches

@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::app::format_bytes;
 use crate::services::{InstallPhase, InstallSession, Services};
 use crate::t;
 use crate::theme::Theme;
@@ -236,22 +237,6 @@ fn active_tasks(progress: &DownloadProgress) -> String {
     }
 
     lines.join("\n")
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 fn format_bytes_per_second(bytes: u64) -> String {

@@ -16,7 +16,10 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::config::{InstanceConfig, load_instance_config, simplified_path},
+    app::{
+        config::{InstanceConfig, load_instance_config, simplified_path},
+        format_bytes,
+    },
     drivers,
     services::Services,
     t,
@@ -314,19 +317,4 @@ fn directory_size(path: &Path) -> Result<u64, String> {
         }
     }
     Ok(total)
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[unit])
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
